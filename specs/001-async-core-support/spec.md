@@ -253,10 +253,16 @@ onward record decisions that the PRD left open or that follow from its edge case
 - **Runner** (existing plugin contract): gains an async runner sibling. Concurrency stays wholly
   owned by the runner seam — no concurrency logic leaks elsewhere.
 - **Task** (existing): becomes coroutine-aware (`astart`/`arun`) so subtasks can be awaited.
-- **ConnectionPlugin** (existing protocol): gains optional `aopen`/`aclose` members.
-- **Host** (existing): gains `aget_connection` / `aopen_connection` / `aclose_connections`.
+- **ConnectionPlugin** (existing protocol): gains optional `aopen`/`aclose` capability. The source PRD
+  words this as "gains optional `aopen`/`aclose`" members on `ConnectionPlugin` itself; `typing.Protocol`
+  has no optional members, so requiring them there would break every existing sync plugin under mypy and
+  violate this requirement's own second clause. The capability is therefore delivered as an opt-in
+  **sibling protocol**, leaving `ConnectionPlugin` unchanged. See plan.md → Complexity Tracking; this
+  deviates from the PRD's stated mechanism and needs maintainer sign-off.
+- **Host** (existing): gains `aget_connection` / `aopen_connection` / `aclose_connection` /
+  `aclose_connections`.
 - **Nornir** (existing): gains `arun` in Phase 3 — a method on the same object, **not** a new
-  parallel class.
+  parallel class — plus `aclose_connections`, and `close_connections` becomes colour-aware (FR-016).
 - **Result / MultiResult / AggregatedResult / Inventory / Config** (existing): unchanged, shared by
   both paths.
 
