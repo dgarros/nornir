@@ -1,50 +1,195 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+<!--
+Sync Impact Report
+==================
+Version change: (unversioned template) → 1.0.0
+Bump rationale: Initial ratification. The file was still the shipped Spec Kit template with
+all placeholder tokens unfilled; this is the first concrete adoption, so MAJOR = 1.
+
+Principle count: 6 (template ships 5). Backward compatibility was split out from documentation
+because they are distinct obligations — one is an API contract with the third-party plugin
+ecosystem, the other is a CI quality gate.
+
+Modified principles:
+  [PRINCIPLE_1_NAME] → I. Python-First, No DSL (NON-NEGOTIABLE)
+  [PRINCIPLE_2_NAME] → II. Thin Core, Capability at the Edge
+  [PRINCIPLE_3_NAME] → III. Typed and Statically Verified
+  [PRINCIPLE_4_NAME] → IV. Tested Across the Whole Support Matrix
+  [PRINCIPLE_5_NAME] → V. Executable, Current Documentation
+  (added)            → VI. Stable Public API, Semantic Versioning
+
+Added sections:
+  [SECTION_2_NAME] → Quality Gates and Tooling
+  [SECTION_3_NAME] → Development Workflow
+
+Removed sections: none
+
+Templates requiring updates:
+  ✅ .specify/templates/plan-template.md — "Constitution Check" is a generic
+     "[Gates determined based on constitution file]" slot filled at plan time; no edit needed.
+  ✅ .specify/templates/spec-template.md — no constitution-driven mandatory sections added.
+  ✅ .specify/templates/tasks-template.md — principle-driven task types (typing, matrix tests,
+     docs/notebooks) are already covered by existing categories.
+  ✅ CONTRIBUTING.rst — no contradiction; this document was derived from it. It stays silent on
+     branch naming, commit format, and PR target, which the Development Workflow section adds
+     rather than overrides.
+  ✅ spec-template.md / tasks-template.md / checklist-template.md — verified: no constitution or
+     principle references to keep in sync.
+
+Deferred TODOs: none. RATIFICATION_DATE is the adoption date of this governance document
+(2026-07-25), not the project's inception (2018).
+-->
+
+# Nornir Constitution
 
 ## Core Principles
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+### I. Python-First, No DSL (NON-NEGOTIABLE)
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+Nornir is a library driven from Python, not a runtime configured by a bespoke language.
+Features MUST be expressed as Python objects, functions, and types that users call directly.
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+The project MUST NOT introduce a domain-specific language, a template-driven execution engine, or
+YAML/JSON-defined control flow for describing automation behaviour. Inventory *data* may be
+declarative — `SimpleInventory` reads YAML — but automation *logic* may not be.
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+Every change MUST preserve debuggability with stock Python tooling: a user MUST be able to add
+`import pdb; pdb.set_trace()` and step directly into task execution, and tracebacks MUST point at
+real user code rather than an interpreter layer.
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+**Rationale**: This is why Nornir exists. Every DSL-based framework trades this away, and
+recovering it later is impossible once control flow lives outside Python.
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+### II. Thin Core, Capability at the Edge
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+The core owns three things and no more: inventory modelling, task dispatch and concurrency, and the
+plugin registry. Anything that speaks to a specific device, protocol, vendor, or external system
+MUST ship as a separate package discovered through the `nornir.plugins.*` entry points.
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+In-tree plugins are limited to the reference implementations already present: `SimpleInventory`,
+`SerialRunner`, and `ThreadedRunner`. Adding another in-tree plugin requires maintainer approval.
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+The core MUST NOT take a new runtime dependency to serve a single plugin's use case. New runtime
+dependencies require explicit maintainer approval and a recorded justification.
+
+**Rationale**: 3.0.0 deliberately unbundled plugins so the ecosystem could move faster than core
+and so a broken vendor library could not block a core release.
+
+### III. Typed and Statically Verified
+
+All new and modified code MUST carry complete type annotations and MUST pass `make mypy` under the
+repository's configured strictness (`disallow_untyped_defs`, `disallow_any_generics`,
+`disallow_untyped_calls`, `warn_return_any`, and the rest of `[tool.mypy]`). `make ruff` MUST pass.
+
+The suppression lists in `pyproject.toml` marked "should be removed once the code has been updated"
+are a debt ledger, not a licence. Changes MAY remove entries and MUST NOT add to them without a
+comment stating why. A `# type: ignore` or `# noqa` MUST NOT be used where a real fix exists.
+
+**Rationale**: Nornir is a typed library that other packages build against; its annotations are
+part of its public surface, and silent erosion of them degrades every downstream plugin.
+
+### IV. Tested Across the Whole Support Matrix
+
+Every behavioural change MUST arrive with tests. A bug fix MUST include a test that fails before
+the fix and passes after it.
+
+`make pytest` MUST pass on every supported Python version (3.10 through 3.14) and every supported
+platform (Linux, macOS, Windows). Windows is a first-class target, not best-effort: code MUST NOT
+assume POSIX path separators, unlimited path lengths, or shell semantics.
+
+Work that genuinely cannot be exercised on a platform MUST state that explicitly in the pull
+request rather than being silently skipped.
+
+**Rationale**: Nornir runs inside operators' production environments across the full matrix, and
+the matrix in CI is the only honest statement of what is actually supported.
+
+### V. Executable, Current Documentation
+
+Documentation is part of the change, not a follow-up. `make docs` (Sphinx) and `make nbval`
+(notebook output verification) MUST pass; a change that breaks either is incomplete.
+
+User-visible changes MUST update the relevant page under `docs/` and add a `CHANGELOG.rst` entry.
+Tutorial and how-to notebooks MUST contain genuine verified output — never hand-written, edited, or
+stale sample output.
+
+**Rationale**: Notebook outputs are executed in CI precisely so documentation cannot drift away
+from behaviour. Prose that is not executed is prose that will eventually lie.
+
+### VI. Stable Public API, Semantic Versioning
+
+The public API is everything importable from `nornir` without a leading underscore, plus the plugin
+contracts `ConnectionPlugin`, `InventoryPlugin`, `RunnerPlugin`, `Processor`, and
+`TransformFunction`.
+
+These contracts are `typing.Protocol` definitions: third-party plugins satisfy them structurally
+without subclassing. Changing a signature therefore breaks every conforming plugin at once, with no
+inheritance error to catch it. Signature changes MUST be treated as breaking.
+
+Releases follow semantic versioning — MAJOR for breaking changes, MINOR for backward-compatible
+additions, PATCH for fixes. A breaking change MUST ship in a MAJOR release accompanied by an
+upgrade guide under `docs/upgrading/`. Deprecations MUST emit a warning for at least one MINOR
+release before removal.
+
+**Rationale**: An ecosystem of third-party plugins pins against these interfaces, and structural
+typing means breakage surfaces at the user's runtime rather than at import.
+
+## Quality Gates and Tooling
+
+`uv` is the only supported dependency and environment manager. Contributors set up with
+`uv sync --locked`. `uv.lock` is committed and MUST stay consistent with `pyproject.toml`.
+
+`make tests` is the authoritative gate. It runs `ruff`, `mypy`, `nbval`, `pytest`, and `docs`, and
+all five MUST pass before a pull request merges. `make docker-tests` reproduces the CI Linux
+environment locally for changes that behave differently outside it.
+
+Dependency policy:
+
+- Runtime dependencies pin to the major version when the upstream project follows semver, and to an
+  exact version when it does not.
+- Development dependencies are unpinned (`*`), except `ruff`, which is pinned exactly so that
+  formatting and lint results are reproducible across contributors and CI.
+- Dependency updates MUST land in their own dedicated pull request. A feature or fix PR MUST NOT
+  change dependency versions or `uv.lock` beyond what its own code strictly requires.
+- Dependencies are refreshed deliberately ahead of a release rather than opportunistically.
+
+These pinning rules may be broken for a compelling, stated reason — but the reason MUST be recorded
+in the pull request.
+
+## Development Workflow
+
+`develop` is the integration branch and the target for pull requests. Work happens on a branch
+named for its intent (`feat/`, `fix/`, `docs/`, `chore/`, `refactor/`). Nobody commits directly to
+`develop`, `main`, or a release branch.
+
+Significant changes to the core MUST begin as a GitHub issue so the design can be discussed before
+code is written. Bug reports MUST include reproduction steps; an unreproducible bug cannot be fixed
+or regression-tested, and reproduction is the contributor's responsibility to supply.
+
+Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `style:`).
+Every pull request MUST pass the full CI matrix and receive maintainer review before merge.
+
+For work planned through Spec Kit, the `.specify/` workflow (specify → plan → tasks → implement)
+produces artifacts under `specs/`, and the Constitution Check in `plan-template.md` MUST be
+evaluated against the principles above before Phase 0 research and again after Phase 1 design.
 
 ## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
+This constitution supersedes conflicting practice elsewhere in the repository. Where guidance in
+`CONTRIBUTING.rst` or `docs/` contradicts it, this document prevails and the other MUST be
+corrected.
 
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+Amendments require a pull request that states the rationale, updates the version line below, and
+propagates the change to dependent artifacts (`.specify/templates/`, `CONTRIBUTING.rst`, and any
+affected documentation).
+
+Versioning of this document:
+
+- **MAJOR** — a principle is removed or redefined in a backward-incompatible way.
+- **MINOR** — a principle or section is added, or guidance is materially expanded.
+- **PATCH** — clarification, wording, or typo fixes that do not change meaning.
+
+Compliance is a review responsibility: reviewers MUST verify that a pull request satisfies the
+principles above. Any deliberate deviation MUST be recorded in the pull request with its
+justification and, when it affects design, in the Complexity Tracking table of the feature's
+`plan.md`.
+
+**Version**: 1.0.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-25
