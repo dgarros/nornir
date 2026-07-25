@@ -1,0 +1,210 @@
+# Implementation Plan: Async Support in the Nornir Core
+
+**Branch**: `dga/feat-async-gdz3w` | **Date**: 2026-07-25 | **Spec**: [spec.md](spec.md)
+
+**Input**: Feature specification from `/specs/001-async-core-support/spec.md`
+
+## Summary
+
+Add async support to Nornir additively, in three shipping phases plus one deferred, exploiting the
+fact that `Nornir.run` already contains **zero** concurrency logic — it delegates entirely to
+`self.runner.run(...)` (`nornir/core/__init__.py:142`).
+
+- **Phase 1** — `AsyncRunner` (asyncio + `Semaphore(num_workers)`, default 20) and a coroutine-aware
+  `Task` (`astart`/`arun`). `AsyncRunner.run()` owns a loop via `asyncio.run`, so **`nr.run()` drives
+  async tasks with no change to `Nornir` at all**. This is the whole of Phase 1's blast radius:
+  `Task` plus one new plugin.
+- **Phase 2** — a sibling `AsyncConnectionPlugin` protocol (`aopen`/`aclose`), `Host.a*` connection
+  accessors reusing the existing inventory-resolution code verbatim, and `AsyncEcho`, a stdlib-only
+  reference plugin over `asyncio.open_connection`.
+- **Phase 3** — `Nornir.arun` for callers already inside a loop, built by extracting `run`'s
+  non-concurrent orchestration into two private helpers so `run` and `arun` cannot drift.
+- **Phase 4** — async processor hooks. Deferred; no user story depends on it.
+
+Two design calls diverge from the PRD's literal wording and are flagged for maintainer review:
+the async connection members go in a **sibling protocol** rather than as "optional members" of
+`ConnectionPlugin` (which `typing.Protocol` cannot express without breaking every existing sync
+plugin — research.md D7), and the reference async connection plugin is **stdlib-only** rather than
+asyncssh/httpx-backed (both would be new runtime dependencies — research.md D8).
+
+## Technical Context
+
+**Language/Version**: Python 3.10+ (`requires-python = ">=3.10"`; classifiers 3.10 → 3.14)
+
+**Primary Dependencies**: stdlib `asyncio` only. Runtime dependencies remain exactly
+`ruamel.yaml>=0.17` — **no new runtime or development dependency**, and `uv.lock` is untouched
+(research.md D1, D9). `asyncio.TaskGroup` is deliberately unavailable to us: it is 3.11+ and the
+matrix includes 3.10.
+
+**Storage**: N/A — "Data / persistence: none". No new data structures; `Result`, `MultiResult`,
+`AggregatedResult`, `Inventory`, `Config` are reused unchanged (FR-005).
+
+**Testing**: pytest via `make pytest`; async tests are plain sync `def test_*` calling
+`asyncio.run(...)` — `pytest-asyncio` is **not** added (research.md D9). nbval executes the docs
+notebooks. Coverage via `coverage run --source=nornir`.
+
+**Target Platform**: Linux, macOS, Windows — all first-class (Constitution IV). The reference plugin
+uses TCP loopback only, avoiding the subprocess/signal APIs where Windows' Proactor loop actually
+differs.
+
+**Project Type**: Python library with an entry-point plugin ecosystem.
+
+**Performance Goals**: no per-host OS thread (SC-006); at most `num_workers` host executions in
+flight (SC-005); a coroutine on the caller's loop keeps being scheduled during `arun` (SC-003). No
+throughput target is set — the PRD's "thousands of hosts" is an overhead claim, not a latency SLO.
+
+**Constraints**: additive-only public API → MINOR release (FR-011); stdlib only (FR-007);
+`num_workers` default 20 (FR-008); every new error path actionable without reading source (SC-008).
+
+**Scale/Scope**: ~6 source files touched, ~2 new source files, ~4 new test files, 1 new notebook.
+Public surface grows by 1 runner, 2 protocols, 9 methods, 6 exceptions, 2 entry points.
+
+## Constitution Check
+
+*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+
+### Initial evaluation (pre-research)
+
+| Principle | Verdict | Notes |
+|-----------|---------|-------|
+| I. Python-First, No DSL | ✅ PASS | `async def` functions called from Python. No DSL, no YAML control flow. `pdb`/`breakpoint()` still steps into user task code — `astart` awaits the user function directly with nothing between. |
+| II. Thin Core, Capability at the Edge | ⚠️ REVIEW | Two new in-tree plugins (`AsyncRunner`, `AsyncEcho`), which Principle II says needs maintainer approval. No new runtime dependency. See Complexity Tracking. |
+| III. Typed and Statically Verified | ✅ PASS | Full annotations; no new `type: ignore`/`noqa`. `ASYNC` ruff rules already enabled and will police core's own async code. |
+| IV. Tested Across the Support Matrix | ✅ PASS | asyncio is stdlib on all platforms; TCP loopback only. No POSIX assumptions. |
+| V. Executable, Current Documentation | ✅ PASS | New nbval-executed howto notebook, plugin-authoring page, config parameters, `CHANGELOG.rst`. |
+| VI. Stable Public API, Semantic Versioning | ⚠️ REVIEW | Fully additive → MINOR. But FR-004's literal mechanism would break every third-party sync plugin; resolved by the sibling protocol. One behavioural change on the sync path (`Task.start` awaitable guard). See Complexity Tracking. |
+
+**Gate result**: PASS with two items to justify. Proceeded to Phase 0.
+
+### Post-design re-evaluation (after Phase 1)
+
+| Principle | Verdict | Evidence from the design |
+|-----------|---------|--------------------------|
+| I | ✅ PASS | No new indirection between `nr.run()` and the user's function beyond the existing `Task.start` equivalent. |
+| II | ⚠️ JUSTIFIED | Concurrency stays entirely behind the runner seam — `AsyncRunner` adds no concurrency code to core. `ruamel.yaml` remains the only runtime dependency; asyncssh/httpx were **rejected** specifically to hold this line (research.md D8). Both new in-tree plugins are mandated by FR-006. |
+| III | ✅ PASS | Every new signature in contracts/public-api.md is fully annotated. The `_start_*` refactor removes duplication rather than adding suppressions. |
+| IV | ✅ PASS | No new dependency to break on any platform. Semaphore created per-run, so no loop-binding surprises. Non-blocking test asserts tick advancement, not wall-clock — avoids the flake pattern in the existing `test_blocking_task_multithreading`. |
+| V | ✅ PASS | D10 fixes the notebook approach (`asyncio.run` in cells, not top-level await) so nbval output stays genuine. Writing the missing `docs/adr/0001-async-support.md` is now a task. |
+| VI | ⚠️ JUSTIFIED | `ConnectionPlugin`, `RunnerPlugin`, `Processor`, `InventoryPlugin` all unchanged. The one sync-path behaviour change affects only input that previously produced garbage plus a `RuntimeWarning`. |
+
+**Gate result**: PASS. Two justified deviations recorded in Complexity Tracking; both need explicit
+maintainer sign-off at review, per the Governance section's requirement that deliberate deviations be
+recorded in `plan.md`.
+
+## Project Structure
+
+### Documentation (this feature)
+
+```text
+specs/001-async-core-support/
+├── plan.md              # This file
+├── spec.md              # Feature specification
+├── research.md          # Phase 0 output — design decisions D1–D10
+├── data-model.md        # Phase 1 output — object surface and invariants
+├── quickstart.md        # Phase 1 output — 8 runnable validation scenarios
+├── contracts/
+│   └── public-api.md    # Phase 1 output — additive public API contract
+├── checklists/
+│   └── requirements.md  # Spec quality checklist
+└── tasks.md             # Phase 2 output (/speckit-tasks — NOT created here)
+```
+
+### Source Code (repository root)
+
+```text
+nornir/
+├── core/
+│   ├── __init__.py               # MODIFY (Ph3): arun, aclose_connections,
+│   │                             #   _prepare_run/_finalize_run extraction
+│   ├── exceptions.py             # MODIFY (Ph1,2,3): 6 new exceptions
+│   ├── inventory.py              # MODIFY (Ph2): Host.aget_connection,
+│   │                             #   aopen_connection, aclose_connection(s)
+│   ├── task.py                   # MODIFY (Ph1): astart, arun, _start_* helpers,
+│   │                             #   is_async_task, awaitable guard in start
+│   └── plugins/
+│       ├── connections.py        # MODIFY (Ph2): + AsyncConnectionPlugin protocol
+│       └── runners.py            # MODIFY (Ph1): + AsyncRunnerPlugin protocol
+└── plugins/
+    ├── connections/
+    │   └── echo.py               # NEW (Ph2): AsyncEcho reference plugin
+    └── runners/
+        └── __init__.py           # MODIFY (Ph1): + AsyncRunner
+
+tests/
+├── core/
+│   ├── test_tasks.py             # MODIFY (Ph1): async subtask cases
+│   ├── test_connections.py       # MODIFY (Ph2): async connection cases
+│   ├── test_registered_plugins.py# MODIFY (Ph1,2): async + async_echo registered
+│   └── test_async.py             # NEW (Ph3): arun, loop guard, non-blocking
+└── plugins/
+    ├── connections/
+    │   └── test_echo.py          # NEW (Ph2): loopback echo integration
+    └── processors/
+        └── test_async_runner.py  # NEW (Ph1): bounding, gather, colour mismatch
+
+docs/
+├── adr/
+│   └── 0001-async-support.md     # NEW (Ph1): the ADR the PRD cites but that
+│                                 #   does not exist — written from research.md
+├── howto/
+│   ├── async.ipynb               # NEW (Ph1..3): nbval-executed howto
+│   ├── async/config.yaml         # NEW: notebook fixture
+│   ├── async/inventory/hosts.yaml# NEW: notebook fixture
+│   └── index.rst                 # MODIFY: list the new howto
+├── plugins/index.rst             # MODIFY (Ph2): async plugin authoring contract
+└── configuration/parameters.rst  # MODIFY (Ph1): async runner + num_workers
+
+pyproject.toml                    # MODIFY (Ph1,2): async runner + async_echo
+                                  #   connection entry points
+CHANGELOG.rst                     # MODIFY (Ph1,2,3): one entry per phase
+```
+
+**Structure Decision**: the existing flat library layout is kept exactly — `nornir/core/` for the
+framework, `nornir/plugins/<kind>/` for reference plugins, `tests/` mirroring the package, `docs/`
+with nbval-executed notebooks. No new top-level directory, and no `src/` migration. The one genuinely
+new directory is `docs/adr/`, which already exists as an empty `.gitkeep` placeholder and needs
+wiring into the Sphinx tree.
+
+`tests/plugins/processors/test_async_runner.py` looks misfiled but is not: the existing runner tests
+already live there (`test_serial.py`, `test_threaded.py`). Following the existing convention beats
+being right about the directory name — fixing that misnomer is a separate cleanup, not this feature's
+job.
+
+## Phase sequencing
+
+Each phase is a separate pull request, each leaves `make tests` green, each is independently
+shippable. Order is forced by dependency, not preference.
+
+| Phase | Depends on | Gate before merge |
+|-------|-----------|-------------------|
+| 1 — `AsyncRunner` + coroutine-aware `Task` | — | quickstart Scenarios 1, 2, 3, 5a–5c, 6, 8 |
+| 2 — async connection protocol + `AsyncEcho` | Ph1 (`astart` must exist to await a connection from a task) | + Scenario 7 |
+| 3 — `Nornir.arun` | Ph1 (`AsyncRunner.arun` is what it awaits) | + Scenarios 4, 5d |
+| 4 — async processor hooks | Ph1 | deferred — not planned for this delivery |
+
+Phase 1 must land the `Task._start_*` refactor **as its own commit, separate from the async
+additions**, so that "the existing suite still passes" is verifiable against a pure refactor before
+any new behaviour is layered on. This is the single riskiest edit in the feature — `Task.start` is the
+hottest path in the codebase.
+
+## Complexity Tracking
+
+> Deliberate deviations from the constitution, recorded per the Governance section.
+
+| Violation | Why Needed | Simpler Alternative Rejected Because |
+|-----------|------------|--------------------------------------|
+| **Two new in-tree plugins** (`AsyncRunner`, `AsyncEcho`), beyond the `SimpleInventory`/`SerialRunner`/`ThreadedRunner` set Principle II fixes | FR-006 mandates both: core must ship a reference runner and a reference async connection plugin exercising the end-to-end path. Without in-tree references there is nothing for CI to exercise the async path against and nothing for plugin authors to copy (US5, SC-004). | Shipping them as external packages would leave core's async path untested in core's own CI and give plugin authors no in-repo template. Principle II explicitly permits this with maintainer approval; the spec records the assumption that accepting the PRD grants it. **Needs explicit sign-off.** |
+| **`AsyncConnectionPlugin` as a sibling protocol** instead of "optional `aopen`/`aclose` members on `ConnectionPlugin`" as the PRD words it | `typing.Protocol` has no optional members. Adding them to `ConnectionPlugin` makes them required for structural conformance, so every third-party sync plugin (netmiko, napalm, scrapli, …) stops conforming under mypy — violating FR-004's own "without breaking existing sync plugins" and the Principle VI warning that these protocols break "every conforming plugin at once, with no inheritance error to catch it". | A default `NotImplementedError` body does not help: mypy still requires the member on the implementor. `@runtime_checkable` only checks presence, so it restores nothing for type-checking and still needs the `hasattr` probe. The sibling protocol keeps one registry, one config surface, and zero breakage. **Deviates from the PRD's literal wording — needs sign-off.** |
+| **`Task.start` gains an awaitable guard** — a behavioural change on the sync path, in a feature whose FR-002 promises the sync path is untouched | Without it, an `async def` task on `ThreadedRunner` "succeeds" with `Result(result=<coroutine object>)` and only a bare `RuntimeWarning: coroutine was never awaited` to show for it. FR-009 requires the mismatch be actionable. | Leaving it silent means the most likely first-time async mistake produces a green run with garbage results. The change affects **only** input that was already broken, so no working sync code is impacted — FR-002 is satisfied in substance. |
+| **Reference plugin is stdlib-only** (`asyncio.open_connection`) rather than the asyncssh/httpx skeleton the PRD suggests | Both asyncssh and httpx would be new **runtime** dependencies on core, which Principle II forbids for a single plugin's use case and FR-007 rules out. `asyncio.open_connection` still exercises real non-blocking socket I/O, so the reference remains credible. | A pure in-memory fake would avoid sockets entirely but would never prove async I/O works, making it a poor template (SC-004). A realistic transport reference belongs in an external package — "capability at the edge". |
+
+## Known gaps carried forward
+
+- **`docs/adr/0001-async-support.md` does not exist.** The PRD cites it as the design of record
+  including rejected alternatives; `docs/adr/` holds only `.gitkeep`. research.md reconstructs the
+  decisions and writing the ADR is a Phase 1 task. If the original surfaces, reconcile the two.
+- **Phase 4 is unplanned by design.** The non-blocking contract for processor hooks is documented
+  (FR-014); async hook variants are not built.
+- **`num_workers=20` will underwhelm the "thousands of hosts" story on first use.** Mitigated by
+  documentation, not by changing the default (research.md D5).
+- **Trio is not supported.** An anyio-based runner belongs in an external plugin package.

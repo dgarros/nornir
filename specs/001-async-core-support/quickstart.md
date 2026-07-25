@@ -1,0 +1,248 @@
+# Quickstart / Validation Guide: Async Support in the Nornir Core
+
+**Feature**: `specs/001-async-core-support` | **Date**: 2026-07-25
+
+How to prove this feature works end to end. Each scenario maps to a success criterion and is
+runnable. Full signatures live in [contracts/public-api.md](contracts/public-api.md); object-level
+invariants in [data-model.md](data-model.md).
+
+## Prerequisites
+
+```bash
+uv sync --locked
+```
+
+No new dependencies are introduced — neither runtime nor development (research.md D1, D9). If
+`uv.lock` changes while implementing this feature, something has gone wrong.
+
+## Gates
+
+```bash
+make tests          # ruff + mypy + nbval + pytest + docs — all five must pass
+make docker-tests   # reproduces the CI Linux environment
+```
+
+`make tests` passing with **no edits to existing tests** is the mechanical proof of SC-001 and FR-002.
+Treat any change to a pre-existing test file (other than the two noted below) as a signal that
+backward compatibility broke.
+
+Two pre-existing tests legitimately need updating:
+
+- `tests/core/test_registered_plugins.py` — asserts on the registered plugin set, which now includes
+  `async` and `async_echo`.
+- Any test asserting the exact set of `nornir.core.exceptions` members, if one exists.
+
+---
+
+## Scenario 1 — Sync users are unaffected (SC-001, FR-002)
+
+```bash
+make pytest    # entire pre-existing suite, unmodified
+```
+
+**Expected**: all pass. No sync test file needs an edit; `nr.run()` keeps its signature and behaviour.
+
+---
+
+## Scenario 2 — An `async def` task runs concurrently (SC-002, FR-001, US1)
+
+```python
+import asyncio
+from nornir import InitNornir
+from nornir.plugins.runners import AsyncRunner
+
+async def gather_facts(task):
+    await asyncio.sleep(0.1)          # stands in for an async transport call
+    return f"{task.host.name} ok"
+
+nr = InitNornir(config_file="config.yaml")
+result = nr.with_runner(AsyncRunner(num_workers=10)).run(gather_facts)
+
+assert set(result.keys()) == set(nr.inventory.hosts)
+assert not result.failed
+print(result["host1"][0].result)      # -> "host1 ok"
+```
+
+**Expected**: an `AggregatedResult` identical in shape to the same run under `ThreadedRunner`. Note
+`nr.run()` — not `arun()`: Phase 1 needs no new entrypoint.
+
+**Cross-path equivalence check** — the real SC-002 assertion:
+
+```python
+def sync_twin(task):
+    return f"{task.host.name} ok"
+
+a = nr.with_runner(AsyncRunner()).run(gather_facts)
+s = nr.with_runner(ThreadedRunner()).run(sync_twin)
+assert a.keys() == s.keys()
+assert [len(v) for v in a.values()] == [len(v) for v in s.values()]
+assert a.failed == s.failed
+```
+
+---
+
+## Scenario 3 — Concurrency is bounded (SC-005, FR-008, US3)
+
+```python
+in_flight = peak = 0
+
+async def counted(task):
+    global in_flight, peak
+    in_flight += 1
+    peak = max(peak, in_flight)
+    await asyncio.sleep(0.05)
+    in_flight -= 1
+
+nr.with_runner(AsyncRunner(num_workers=3)).run(counted)
+assert peak <= 3
+```
+
+**Expected**: `peak <= 3` with far more hosts than workers, and every host still produces a result.
+Safe without a lock — single-threaded event loop, and the increments contain no `await`.
+
+**Default check (FR-008)**: `assert AsyncRunner().num_workers == 20`.
+
+**No threads (SC-006)**:
+
+```python
+import threading
+before = threading.active_count()
+nr.with_runner(AsyncRunner()).run(counted)
+assert threading.active_count() <= before      # not before + len(hosts)
+```
+
+---
+
+## Scenario 4 — Await from inside an event loop (SC-003, FR-003, US2)
+
+```python
+async def main():
+    ticks = 0
+    async def heartbeat():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    hb = asyncio.create_task(heartbeat())
+    result = await nr.with_runner(AsyncRunner()).arun(gather_facts)
+    hb.cancel()
+
+    assert not result.failed
+    assert ticks > 1, "event loop was blocked"
+
+asyncio.run(main())
+```
+
+**Expected**: results come back and `ticks > 1`. Assert that the heartbeat *advanced*, never a
+wall-clock duration — timing assertions flake on loaded CI.
+
+FastAPI equivalent (the actual user story, not a test):
+
+```python
+@app.post("/collect")
+async def collect():
+    result = await nr.arun(gather_facts)
+    return {"failed": list(result.failed_hosts)}
+```
+
+---
+
+## Scenario 5 — The error paths are actionable (SC-008, FR-009, FR-010)
+
+Each of these must raise a Nornir exception whose message names the fix:
+
+```python
+# 5a. Loop-owning run() from inside a loop -> message names arun()
+async def bad():
+    nr.with_runner(AsyncRunner()).run(gather_facts)
+with pytest.raises(RunnerInEventLoopError, match="arun"):
+    asyncio.run(bad())
+
+# 5b. Sync task on the async runner -> raised before any host runs
+with pytest.raises(SyncTaskOnAsyncRunnerError, match="async def"):
+    nr.with_runner(AsyncRunner()).run(sync_twin)
+
+# 5c. Async task on a sync runner -> no "never awaited" warning
+with pytest.warns(None) as w, pytest.raises(AsyncTaskOnSyncRunnerError, match="AsyncRunner"):
+    nr.with_runner(ThreadedRunner()).run(gather_facts)
+assert not any("never awaited" in str(x.message) for x in w)
+
+# 5d. arun() with a sync-only runner
+with pytest.raises(RunnerNotAsyncError, match="AsyncRunner"):
+    asyncio.run(nr.with_runner(ThreadedRunner()).arun(gather_facts))
+```
+
+5a must also leave the caller's loop usable afterwards — no patching (PRD edge case).
+
+---
+
+## Scenario 6 — Async subtasks (FR-005, US1)
+
+```python
+async def grouped(task):
+    await task.arun(gather_facts)
+    await task.arun(gather_facts, name="again")
+
+result = nr.with_runner(AsyncRunner()).run(grouped)
+assert len(result["host1"]) == 3        # own result + 2 subtasks, same as the sync path
+```
+
+Failure short-circuiting must match `Task.run`: a failing subtask raises `NornirSubTaskError` and the
+rest of the grouped task does not execute.
+
+---
+
+## Scenario 7 — The reference async connection plugin (SC-004, FR-006, US5)
+
+```python
+async def echo_task(task):
+    conn = await task.host.aget_connection("async_echo", task.nornir.config)
+    return await conn.send("hello")
+
+nr = InitNornir(config_file="config.yaml")
+try:
+    result = nr.with_runner(AsyncRunner()).run(echo_task)
+    assert result["host1"][0].result == "hello"
+finally:
+    asyncio.run(nr.aclose_connections())
+```
+
+Tests start a loopback echo server with `asyncio.start_server` — no real devices, works on Linux,
+macOS, and Windows.
+
+**Sync plugins keep working (FR-004)**: a plugin implementing only `open`/`close` still registers and
+still works via `get_connection`. `aget_connection` against it raises `ConnectionNotAsync`.
+
+**The SC-004 test that actually matters**: write a *second* toy async plugin by following
+`echo.py`, register it in the test, and use it — with zero core changes. If that requires touching
+core, the reference is not a usable template.
+
+---
+
+## Scenario 8 — Docs are executable (Constitution V)
+
+```bash
+make nbval    # executes docs/tutorial/ and docs/howto/
+make docs     # regenerates docs/api/** and builds Sphinx HTML
+```
+
+**Expected**: `docs/howto/async.ipynb` executes with genuine output. Cells use `asyncio.run(...)`
+rather than top-level `await`, so the notebook works under nbval and stays copy-pasteable into a
+plain script (research.md D10).
+
+---
+
+## Per-phase acceptance
+
+Each phase must leave `make tests` green on its own — the phases ship as separate pull requests.
+
+| Phase | Scenarios that must pass | Delivers |
+|-------|--------------------------|----------|
+| 1 | 1, 2, 3, 5a–5c, 6, 8 | `AsyncRunner`, coroutine-aware `Task` |
+| 2 | + 7 | async connection protocol, `Host.a*`, `AsyncEcho` |
+| 3 | + 4, 5d | `Nornir.arun`, `Nornir.aclose_connections` |
+| 4 | — | deferred (async processor hooks) |
+
+Phase 1 is independently useful and independently shippable: Scenario 2 works with no new
+entrypoint. Scenario 4 is the only one gated on Phase 3.
