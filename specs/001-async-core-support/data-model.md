@@ -48,8 +48,9 @@ and `copy()` is unchanged — a `Task` does not know or record its own colour.
 |--------|------|-----------|-------|
 | `run` | existing, refactored | unchanged signature | 3 |
 | `arun` | **new** | `async (task, raise_on_error=None, on_good=True, on_failed=False, name=None, **kwargs) -> AggregatedResult` | 3 |
-| `close_connections` | existing, unchanged | `(on_good=True, on_failed=False) -> None` | — |
+| `close_connections` | existing, **behaviour extended** | `(on_good=True, on_failed=False) -> None` — signature unchanged; now builds an `async def` inner task when the runner exposes `arun` | 1 |
 | `aclose_connections` | **new** | `async (on_good=True, on_failed=False) -> None` | 3 |
+| `__exit__` | existing, unchanged | — calls `close_connections`, which now adapts to the runner | — |
 | `_prepare_run` | **new** private | `(...) -> tuple[Task, list[Host]]` | 3 |
 | `_finalize_run` | **new** private | `(run_task, result, raise_on_error) -> AggregatedResult` | 3 |
 
@@ -64,6 +65,14 @@ are untouched.
   `run_on` host selection, same `raise_on_error` resolution, same `data.failed_hosts` update, same
   `task_started`/`task_completed` dispatch. Guaranteed structurally — both call the same two helpers.
 - `arun` on a runner with no `arun` method raises a clear error, never `AttributeError`.
+- **`close_connections` works under either runner colour** (FR-016, research.md D12). Its inner task is
+  `async def` when `self.runner` exposes `arun`, plain `def` otherwise. Its own signature and return type
+  do not change, so `__exit__` and every existing caller are untouched, and `with nornir_object:` behaves
+  identically under both runners (SC-010). **This lands in Phase 1**, not Phase 3 — the moment
+  `AsyncRunner` exists, the context-manager form must not break.
+- **General rule established here**: FR-009's colour check constrains *user* tasks. Nornir's own internal
+  tasks adapt to the configured runner instead of being rejected by it. Any future internal task must
+  follow the same pattern.
 
 ### `RunnerPlugin` — `nornir/core/plugins/runners.py` (unchanged) + `AsyncRunnerPlugin` (new)
 
@@ -95,6 +104,11 @@ what lets `Nornir._runner` stay typed as `RunnerPlugin` with no signature change
 - `run()` raises rather than executing when a loop is already running in the calling thread.
 - At most `num_workers` host executions are in flight at any instant (SC-005).
 - `result[host.name]` is populated for **every** host in `hosts`, whether it succeeded or failed.
+- **`run()` leaves no async connection bound to the loop it is about to close** (FR-015,
+  research.md D11): before the `asyncio.run` call returns, any async connection opened during the run is
+  closed. `arun()` does **not** do this — its caller owns the loop and connection reuse across `arun`
+  calls is the supported pattern.
+- Logs its effective `num_workers` at `debug` when `arun` starts (FR-017).
 
 ### `ConnectionPlugin` (unchanged) + `AsyncConnectionPlugin` (new) — `nornir/core/plugins/connections.py`
 
@@ -128,8 +142,13 @@ Constitution VI. See research.md D7.
 | `close_connections` | existing, unchanged | `() -> None` | — |
 | `aclose_connections` | **new** | `async () -> None` | 2 |
 
-**No new attributes.** `self.connections: Dict[str, ConnectionPlugin]` is widened in type only, to
+`self.connections: Dict[str, ConnectionPlugin]` is widened in type only, to
 `Dict[str, ConnectionPlugin | AsyncConnectionPlugin]`, and holds either kind in the same dict.
+
+**One new private attribute** (FR-015, research.md D11): the identity of the event loop each async
+connection was opened under, so `aget_connection` can detect cross-loop reuse. Stored as a loop **id or
+weak reference — never a strong reference**, or closed loops would be pinned in memory for the process
+lifetime. Sync connections have no loop affinity and carry no such record.
 
 `get_connection_parameters` and `_get_connection_options_recursively` are **reused unchanged** — all
 inventory resolution (host → group → defaults precedence for hostname/port/username/password/
@@ -141,8 +160,16 @@ platform/extras) is colour-blind. The only difference in the async path is
 - One connection cache. Opening `"x"` sync then async still raises `ConnectionAlreadyOpen("x")`;
   closing an unopened connection still raises `ConnectionNotOpen`. Semantics carry over free.
 - `aget_connection` on a sync-only plugin raises a clear error naming the plugin, not `AttributeError`.
-- `aclose_connections` awaits `aclose()` on async plugins; a mixed cache is closed correctly
-  regardless of the mix.
+- `aclose_connections` awaits `aclose()` on async plugins and calls `close()` on sync ones; a mixed
+  cache is closed correctly regardless of the mix.
+- `aget_connection` returning a **cached** connection first verifies it belongs to the current loop,
+  raising `ConnectionLoopMismatchError` if not (FR-015).
+- **Concurrent `aget_connection` for the same host and connection name is not supported.** The
+  `not in self.connections` test and the insert are separated by an `await`, so two coroutines racing on
+  one host both open, and the loser hits `ConnectionAlreadyOpen`. The threaded runner has the same shape
+  but the GIL narrows the window; async makes it deterministic. Documented as unsupported with a clear
+  error; a per-host `asyncio.Lock` is the proper fix but would put loop-bound state on `Host`, which is
+  exactly the D11 bug — so not now.
 
 ### `Processor` — `nornir/core/processor.py` (**unchanged**)
 
@@ -177,8 +204,10 @@ source (SC-008).
 | `AsyncTaskOnSyncRunnerError` | `Task.start` gets an awaitable back from the task | the task name, and `AsyncRunner` / `arun()` |
 | `RunnerNotAsyncError` | `Nornir.arun()` called with a runner that has no `arun` | the configured runner, and `AsyncRunner` |
 | `ConnectionNotAsync` | `Host.aget_connection` names a sync-only connection plugin | the connection name, and that `aopen` is missing |
+| `ConnectionLoopMismatchError` | a cached async connection is reached from a different event loop than the one it was opened under | the connection name, and `arun()` as the way to reuse connections across calls |
 
-`ConnectionNotAsync` sits alongside the existing `ConnectionAlreadyOpen` / `ConnectionNotOpen` under
+`ConnectionNotAsync` and `ConnectionLoopMismatchError` sit alongside the existing
+`ConnectionAlreadyOpen` / `ConnectionNotOpen` under
 `ConnectionException` for consistency with the existing connection error family.
 
 ---

@@ -61,3 +61,26 @@ Assumptions rather than silently dropped, so a reviewer can overturn the call.
 design, and that file does not exist in the repository (`docs/adr/` contains only `.gitkeep`).
 Recorded under Dependencies. The plan phase must either locate it or reconstruct the design
 decisions it was meant to carry.
+
+### Validation notes (iteration 2 — post-critique)
+
+Re-validated after the dual-lens critique
+([critiques/critique-20260725-190737.md](../critiques/critique-20260725-190737.md)) added FR-015 through
+FR-017, SC-009/SC-010, three edge cases, a rollback note, a concurrency-semantics note, and the
+GitHub-issue dependency. All 16 checklist items still pass.
+
+Two of the three Must-Address findings were **defects in the plan's design**, not spec-quality problems,
+and were caught only by reading the actual code:
+
+- `Nornir.close_connections` builds a **sync** inner task and submits it through the runner, so the
+  colour check would have made `with nornir_object:` raise for every async user (now FR-016).
+- Async connections cached across `nr.run()` calls would bind to a loop `asyncio.run` had already closed,
+  silently breaking Phase 2's connection reuse on Phase 1's entrypoint (now FR-015).
+
+The third was a constitution violation: no tracking GitHub issue exists, which the Development Workflow
+section requires for significant core changes. Recorded under Dependencies and as a plan gate. It cannot
+be resolved from inside this workflow — filing it is the maintainer's action.
+
+**Requirement count grew from 14 to 17 and success criteria from 8 to 10.** The additions are all
+constraints the source PRD implies but does not state (its edge-case list stops at three items); none
+contradicts it. Verified against the source PRD during the alignment check.

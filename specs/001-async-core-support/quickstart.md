@@ -164,9 +164,13 @@ with pytest.raises(SyncTaskOnAsyncRunnerError, match="async def"):
     nr.with_runner(AsyncRunner()).run(sync_twin)
 
 # 5c. Async task on a sync runner -> no "never awaited" warning
-with pytest.warns(None) as w, pytest.raises(AsyncTaskOnSyncRunnerError, match="AsyncRunner"):
-    nr.with_runner(ThreadedRunner()).run(gather_facts)
-assert not any("never awaited" in str(x.message) for x in w)
+# NB: pytest.warns(None) is deprecated since pytest 7 and an error in pytest 8.
+import warnings
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    with pytest.raises(AsyncTaskOnSyncRunnerError, match="AsyncRunner"):
+        nr.with_runner(ThreadedRunner()).run(gather_facts)
+assert not any("never awaited" in str(x.message) for x in caught)
 
 # 5d. arun() with a sync-only runner
 with pytest.raises(RunnerNotAsyncError, match="AsyncRunner"):
@@ -220,7 +224,124 @@ core, the reference is not a usable template.
 
 ---
 
-## Scenario 8 — Docs are executable (Constitution V)
+## Scenario 8 — Async connections do not outlive their loop (FR-015, research.md D11)
+
+The defect this guards against: `nr.run()` creates and closes a loop per call, but `host.connections`
+persists across calls, so a cached async connection would hold objects bound to a dead loop.
+
+```python
+# 8a. Two sequential run() calls, each opening the connection -> both succeed.
+# run() must close async connections before its loop is torn down.
+nr = InitNornir(config_file="config.yaml")     # runner.plugin: async
+assert not nr.with_runner(AsyncRunner()).run(echo_task).failed
+assert not nr.with_runner(AsyncRunner()).run(echo_task).failed    # would fail cross-loop
+assert nr.inventory.hosts["host1"].connections == {}             # closed, not leaked
+
+# 8b. A connection opened by hand outside the runner, then reached from a different
+# loop, raises an actionable error rather than hanging or an opaque RuntimeError.
+host = nr.inventory.hosts["host1"]
+asyncio.run(host.aopen_connection("async_echo", nr.config))
+with pytest.raises(ConnectionLoopMismatchError, match="arun"):
+    asyncio.run(host.aget_connection("async_echo", nr.config))
+
+# 8c. Under arun(), one caller-owned loop -> reuse across calls is supported.
+async def two_runs():
+    assert not (await nr.arun(echo_task)).failed
+    assert not (await nr.arun(echo_task)).failed    # same loop, cache reused
+    await nr.aclose_connections()
+asyncio.run(two_runs())
+```
+
+**Expected**: 8a and 8c pass; 8b raises with a message naming `arun()`. Also assert no strong reference
+to a closed loop is retained — the loop record must be an id or weak reference, or the process
+accumulates dead loops.
+
+---
+
+## Scenario 9 — The context-manager form works under the async runner (SC-010, FR-016)
+
+The defect this guards against: `Nornir.__exit__` → `close_connections()` builds a **sync** inner task
+and submits it through the runner, which the FR-009 colour check would reject under `AsyncRunner`.
+
+```python
+# 9a. The idiomatic form must not raise on exit.
+with InitNornir(config_file="config.yaml") as nr:      # runner.plugin: async
+    nr.run(echo_task)
+# no exception on __exit__
+
+# 9b. Direct call, same requirement.
+nr = InitNornir(config_file="config.yaml")
+nr.run(echo_task)
+nr.close_connections()                                  # must not raise
+assert nr.inventory.hosts["host1"].connections == {}
+
+# 9c. Unchanged under a sync runner.
+with InitNornir(config_file="threaded_config.yaml") as nr:
+    nr.run(sync_twin)
+```
+
+**Expected**: all three pass. This is a Phase 1 gate, not Phase 2 — the moment `AsyncRunner` exists,
+`with nornir_object:` must keep working.
+
+---
+
+## Scenario 10 — Processor hook ordering survives the refactor (E11)
+
+The `Task._start_*` extraction moves processor dispatch into helpers. Ordering between
+`task_instance_started`, the task call, and `task_instance_completed` is the invariant the existing suite
+is least likely to catch.
+
+```python
+class RecordingProcessor:
+    def __init__(self): self.calls = []
+    # ... every hook appends its name to self.calls
+
+EXPECTED = ["task_started", "task_instance_started", "task_instance_completed", "task_completed"]
+
+p = RecordingProcessor()
+nr.with_processors([p]).with_runner(ThreadedRunner()).run(sync_twin)
+assert p.calls == EXPECTED
+
+p2 = RecordingProcessor()
+nr.with_processors([p2]).with_runner(AsyncRunner()).run(gather_facts)
+assert p2.calls == EXPECTED      # identical sequence on the async path
+```
+
+Land this assertion **with the refactor commit**, before any async behaviour is layered on.
+
+---
+
+## Scenario 11 — Cancellation orphans nothing (spec edge case, P9)
+
+```python
+async def main():
+    started = finished = 0
+    async def slow(task):
+        nonlocal started, finished
+        started += 1
+        await asyncio.sleep(5)
+        finished += 1
+
+    run = asyncio.create_task(nr.with_runner(AsyncRunner(num_workers=5)).arun(slow))
+    await asyncio.sleep(0.1)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    assert started > 0                       # work had begun
+    await asyncio.sleep(0.2)
+    assert finished == 0                     # nothing survived cancellation
+
+asyncio.run(main())
+```
+
+**Expected**: cancellation propagates to every in-flight host and no coroutine completes afterwards.
+research.md D5 argues `asyncio.gather` gives this for free — this scenario is what stops that becoming
+untrue when someone changes the gather.
+
+---
+
+## Scenario 12 — Docs are executable (Constitution V)
 
 ```bash
 make nbval    # executes docs/tutorial/ and docs/howto/
@@ -236,13 +357,19 @@ plain script (research.md D10).
 ## Per-phase acceptance
 
 Each phase must leave `make tests` green on its own — the phases ship as separate pull requests.
+**Delivery order is 1 → 3 → 2 → 4** (plan.md, Phase sequencing); the table is in delivery order.
 
-| Phase | Scenarios that must pass | Delivers |
-|-------|--------------------------|----------|
-| 1 | 1, 2, 3, 5a–5c, 6, 8 | `AsyncRunner`, coroutine-aware `Task` |
-| 2 | + 7 | async connection protocol, `Host.a*`, `AsyncEcho` |
-| 3 | + 4, 5d | `Nornir.arun`, `Nornir.aclose_connections` |
-| 4 | — | deferred (async processor hooks) |
+| Order | Phase | Scenarios that must pass | Delivers |
+|-------|-------|--------------------------|----------|
+| 1st | 1 | 1, 2, 3, 5a–5c, 6, 9, 10, 12 | `AsyncRunner`, coroutine-aware `Task`, colour-aware `close_connections` |
+| 2nd | 3 | + 4, 5d, 11 | `Nornir.arun`, `Nornir.aclose_connections` |
+| 3rd | 2 | + 7, 8 | async connection protocol, `Host.a*`, `AsyncEcho` |
+| — | 4 | — | deferred (async processor hooks) |
 
-Phase 1 is independently useful and independently shippable: Scenario 2 works with no new
-entrypoint. Scenario 4 is the only one gated on Phase 3.
+Phase 1 is independently useful and independently shippable: Scenario 2 works with no new entrypoint.
+Scenario 4 is gated on Phase 3, and Scenarios 7–8 on Phase 2.
+
+Note that Scenarios 9 and 10 are **Phase 1** gates. Scenario 9 (`with nornir_object:` under the async
+runner) is not deferrable to Phase 2 — the breakage appears the moment `AsyncRunner` exists, whether or
+not any async connection plugin does. Scenario 8's connection-lifetime assertions arrive with Phase 2,
+but the `AsyncRunner.run()` close-before-loop-teardown behaviour they test is built in Phase 1.

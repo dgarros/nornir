@@ -21,11 +21,22 @@ fact that `Nornir.run` already contains **zero** concurrency logic — it delega
   non-concurrent orchestration into two private helpers so `run` and `arun` cannot drift.
 - **Phase 4** — async processor hooks. Deferred; no user story depends on it.
 
+**Delivery order is 1 → 3 → 2 → 4**, which is deliberately not the phase numbering. Phase 3 depends
+only on Phase 1, delivers the highest-priority story (US2), and runs under a single caller-owned loop —
+so it is the entrypoint that can hold connections safely across calls. Shipping it before Phase 2 means
+the async connection lifecycle lands on the entrypoint without the loop-lifetime constraint (D11).
+
 Two design calls diverge from the PRD's literal wording and are flagged for maintainer review:
 the async connection members go in a **sibling protocol** rather than as "optional members" of
 `ConnectionPlugin` (which `typing.Protocol` cannot express without breaking every existing sync
 plugin — research.md D7), and the reference async connection plugin is **stdlib-only** rather than
 asyncssh/httpx-backed (both would be new runtime dependencies — research.md D8).
+
+The dual-lens critique ([critiques/critique-20260725-190737.md](critiques/critique-20260725-190737.md))
+found two real defects in the first draft of this plan, both fixed here: `close_connections` dispatches
+a **sync** task through the runner, which the colour check would reject under `AsyncRunner`, breaking
+`with nornir_object:` for every async user (D12); and async connections cached across `nr.run()` calls
+bind to a loop that `asyncio.run` has already closed (D11).
 
 ## Technical Context
 
@@ -114,11 +125,13 @@ specs/001-async-core-support/
 ```text
 nornir/
 ├── core/
-│   ├── __init__.py               # MODIFY (Ph3): arun, aclose_connections,
+│   ├── __init__.py               # MODIFY (Ph1): colour-aware close_connections (D12)
+│   │                             # MODIFY (Ph3): arun, aclose_connections,
 │   │                             #   _prepare_run/_finalize_run extraction
-│   ├── exceptions.py             # MODIFY (Ph1,2,3): 6 new exceptions
+│   ├── exceptions.py             # MODIFY (Ph1,2,3): 7 new exceptions
 │   ├── inventory.py              # MODIFY (Ph2): Host.aget_connection,
-│   │                             #   aopen_connection, aclose_connection(s)
+│   │                             #   aopen_connection, aclose_connection(s),
+│   │                             #   opening-loop record + cross-loop guard (D11)
 │   ├── task.py                   # MODIFY (Ph1): astart, arun, _start_* helpers,
 │   │                             #   is_async_task, awaitable guard in start
 │   └── plugins/
@@ -133,25 +146,38 @@ nornir/
 tests/
 ├── core/
 │   ├── test_tasks.py             # MODIFY (Ph1): async subtask cases
-│   ├── test_connections.py       # MODIFY (Ph2): async connection cases
+│   ├── test_processors.py        # MODIFY (Ph1): hook-ordering assertion for the
+│   │                             #   _start_* refactor, both start and astart
+│   ├── test_connections.py       # MODIFY (Ph2): async connection cases,
+│   │                             #   cross-loop guard
 │   ├── test_registered_plugins.py# MODIFY (Ph1,2): async + async_echo registered
-│   └── test_async.py             # NEW (Ph3): arun, loop guard, non-blocking
+│   └── test_async.py             # NEW (Ph3): arun, loop guard, non-blocking,
+│                                 #   cancellation
 └── plugins/
     ├── connections/
+    │   ├── __init__.py           # NEW (Ph2): directory does not exist yet;
+    │   │                         #   needed to match tests/plugins/inventory/
     │   └── test_echo.py          # NEW (Ph2): loopback echo integration
     └── processors/
-        └── test_async_runner.py  # NEW (Ph1): bounding, gather, colour mismatch
+        └── test_async_runner.py  # NEW (Ph1): bounding, gather, colour mismatch,
+                                  #   context-manager form, connection cleanup
 
 docs/
 ├── adr/
 │   └── 0001-async-support.md     # NEW (Ph1): the ADR the PRD cites but that
 │                                 #   does not exist — written from research.md
+├── index.rst                     # MODIFY (Ph1): wire docs/adr/ into the toctree,
+│                                 #   else Sphinx reports an orphan and make docs fails
 ├── howto/
-│   ├── async.ipynb               # NEW (Ph1..3): nbval-executed howto
+│   ├── async.ipynb               # NEW (Ph1..3): nbval-executed howto. Leads with
+│   │                             #   the high-num_workers example (X1)
 │   ├── async/config.yaml         # NEW: notebook fixture
 │   ├── async/inventory/hosts.yaml# NEW: notebook fixture
 │   └── index.rst                 # MODIFY: list the new howto
-├── plugins/index.rst             # MODIFY (Ph2): async plugin authoring contract
+├── tutorial/overview.rst         # MODIFY (Ph1): cross-reference async so it is
+│                                 #   discoverable from where users already are (P5)
+├── plugins/index.rst             # MODIFY (Ph2): async plugin authoring contract;
+│                                 #   the three arun signatures side by side (E2)
 └── configuration/parameters.rst  # MODIFY (Ph1): async runner + num_workers
 
 pyproject.toml                    # MODIFY (Ph1,2): async runner + async_echo
@@ -170,22 +196,52 @@ already live there (`test_serial.py`, `test_threaded.py`). Following the existin
 being right about the directory name — fixing that misnomer is a separate cleanup, not this feature's
 job.
 
+## Pre-implementation gate
+
+**A tracking GitHub issue must exist before Phase 1 implementation starts.** The constitution's
+Development Workflow section requires significant core changes to begin as an issue so the design can be
+discussed before code is written, and this feature qualifies on every count. No issue is referenced
+anywhere in these artifacts today.
+
+The issue is also where the two sign-offs in Complexity Tracking must be obtained:
+
+1. Approval for two new in-tree plugins, which Principle II caps and gates on maintainer approval.
+2. Acceptance of the sibling-protocol deviation from the PRD's "optional members on `ConnectionPlugin`"
+   wording.
+
+Filing the issue is an outward-facing action and is left to the maintainer; it is a gate, not a task.
+
 ## Phase sequencing
 
-Each phase is a separate pull request, each leaves `make tests` green, each is independently
-shippable. Order is forced by dependency, not preference.
+Each phase is a separate pull request, each leaves `make tests` green, each is independently shippable.
+**Delivery order is 1 → 3 → 2 → 4** — dependencies permit it and two things argue for it.
 
-| Phase | Depends on | Gate before merge |
-|-------|-----------|-------------------|
-| 1 — `AsyncRunner` + coroutine-aware `Task` | — | quickstart Scenarios 1, 2, 3, 5a–5c, 6, 8 |
-| 2 — async connection protocol + `AsyncEcho` | Ph1 (`astart` must exist to await a connection from a task) | + Scenario 7 |
-| 3 — `Nornir.arun` | Ph1 (`AsyncRunner.arun` is what it awaits) | + Scenarios 4, 5d |
-| 4 — async processor hooks | Ph1 | deferred — not planned for this delivery |
+| Order | Phase | Depends on | Gate before merge |
+|-------|-------|-----------|-------------------|
+| 1st | 1 — `AsyncRunner` + coroutine-aware `Task` | — | quickstart Scenarios 1, 2, 3, 5a–5c, 6, 9, 10, 12 |
+| 2nd | 3 — `Nornir.arun`, `aclose_connections` | Ph1 (`AsyncRunner.arun` is what it awaits) | + Scenarios 4, 5d, 11 |
+| 3rd | 2 — async connection protocol + `AsyncEcho` | Ph1 (`astart` must exist to await a connection from a task) | + Scenarios 7, 8 |
+| — | 4 — async processor hooks | Ph1 | deferred — not planned for this delivery |
+
+Why 3 before 2:
+
+- **Product**: US2 is a P1 story and the loudest request behind the feature. Sequencing it last means
+  the top story is the one that does not ship if delivery stops early.
+- **Engineering**: `arun` runs under a single caller-owned loop, which makes the D11 cross-loop
+  connection problem structurally impossible on that path. Landing Phase 2 after Phase 3 means the
+  async connection lifecycle arrives when there is already a safe entrypoint to hold connections on,
+  and D11's guard rails on the `run()` path become a safety net rather than the only defence.
+
+Phase 3 is cheap — `run` and `arun` each become four lines over two shared helpers (D6) — so this
+resequencing costs little.
 
 Phase 1 must land the `Task._start_*` refactor **as its own commit, separate from the async
 additions**, so that "the existing suite still passes" is verifiable against a pure refactor before
 any new behaviour is layered on. This is the single riskiest edit in the feature — `Task.start` is the
-hottest path in the codebase.
+hottest path in the codebase. The refactor moves the processor-hook dispatch into helpers, so that
+commit must also assert the exact hook call *ordering* is unchanged for both `start` and `astart`;
+inverting `task_instance_started` / task-call / `task_instance_completed` is the failure mode the
+existing suite is least likely to catch.
 
 ## Complexity Tracking
 
@@ -202,9 +258,40 @@ hottest path in the codebase.
 
 - **`docs/adr/0001-async-support.md` does not exist.** The PRD cites it as the design of record
   including rejected alternatives; `docs/adr/` holds only `.gitkeep`. research.md reconstructs the
-  decisions and writing the ADR is a Phase 1 task. If the original surfaces, reconcile the two.
+  decisions and writing the ADR is a Phase 1 task, including arguing the three rejected alternatives the
+  PRD only names (parallel `AsyncNornir`, async-first facade, `unasync` codegen). If the original
+  surfaces, reconcile the two.
 - **Phase 4 is unplanned by design.** The non-blocking contract for processor hooks is documented
-  (FR-014); async hook variants are not built.
+  (FR-014); async hook variants are not built. The honest reason Phase 4 exists: **every existing
+  third-party processor blocks the loop**, because printing results is what processors do. They keep
+  working, but one doing slow I/O throttles an async run — documented as a consequence, not just a
+  contract.
 - **`num_workers=20` will underwhelm the "thousands of hosts" story on first use.** Mitigated by
-  documentation, not by changing the default (research.md D5).
+  documentation leading with the high-concurrency example, by logging the effective cap (FR-017), and by
+  SC-009 making equal-concurrency parity falsifiable — not by changing the default (research.md D5).
+- **Concurrent `aget_connection` on the same host+connection is unsupported** — a check-then-act race
+  across an `await`. Clear error, documented; the per-host-lock fix would put loop-bound state on `Host`,
+  which is the D11 bug (research.md D11, open risks).
+- **A `BaseException` from one host discards every host's results**, because `gather` cancels siblings.
+  Exact parity with `ThreadedRunner`; recorded so it is a known property at review.
+- **The reference plugin is the security-weakest and most-copied artifact.** `AsyncEcho` ignores the
+  credential parameters and uses plaintext TCP, while being the template SC-004 tells authors to follow.
+  Mitigated by a loud docstring and comments marking exactly where a real plugin authenticates — not by
+  adding auth to a demo.
 - **Trio is not supported.** An anyio-based runner belongs in an external plugin package.
+
+## Open questions for the maintainer
+
+Recorded from the critique; none blocks task generation, all three want an answer before or during the
+Phase 1 pull request. They belong on the tracking issue.
+
+1. **Should `AsyncRunner` be in-tree at all?** The only strictly-core change Phase 1 needs is
+   `Task.astart`; the runner is exactly what the plugin seam exists for, and Principle II caps in-tree
+   plugins. In-tree gives CI coverage of core's own async path and a template for authors; external keeps
+   core thinner. If external wins, FR-006 must be amended.
+2. **Is `async` the right entry-point name?** Valid in TOML and as a registry string, and it reads best
+   in config (`plugin: async`), but it is a Python keyword, so anything deriving an identifier from a
+   plugin name breaks on it. `asyncio` or `async_runner` avoid that. This is public API from the first
+   release and cannot change without a MAJOR.
+3. **Does accepting the PRD constitute the maintainer approval Principle II requires** for two new
+   in-tree plugins, or is separate sign-off needed?

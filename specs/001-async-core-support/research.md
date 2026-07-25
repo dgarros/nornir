@@ -360,6 +360,89 @@ FR-014 documenting the non-blocking contract.
 
 ---
 
+## D11: Async connection lifetime vs the loop-per-run entrypoint (FR-015)
+
+**Added after the dual-lens critique (finding E1) — this was a real defect in the first draft.**
+
+The problem: D2 has `AsyncRunner.run()` wrap `asyncio.run()`, creating and destroying an event loop per
+call. But `host.connections` **persists across `nr.run()` calls** — that is documented default
+behaviour (`docs/howto/handling_connections.ipynb`: "By default, connections are handled
+automatically"). So an async connection opened during run #1 caches a `StreamWriter`/transport bound to
+a loop that is closed before run #2 starts. Run #2 awaiting on it raises an opaque cross-loop
+`RuntimeError` or hangs. Phase 2's whole value — a managed async connection lifecycle — would be
+silently broken on Phase 1's entrypoint.
+
+**Decision**, three parts:
+
+1. **`AsyncRunner.run()` closes async connections before its loop exits.** Inside the `asyncio.run(...)`
+   call, after the gather completes, await `aclose()` on any async connection opened during that run. The
+   loop-per-run path then never leaves cross-loop state behind. Sync connections are untouched — they
+   have no loop affinity and their existing cross-run caching keeps working.
+2. **`Host` records which loop a connection was opened under**, and `aget_connection` raises
+   `ConnectionLoopMismatchError` naming `arun()` if the cached connection belongs to a different loop.
+   A guard rail for the case where part 1 is bypassed (a user calling `host.aopen_connection` directly),
+   and it converts an opaque failure into an actionable one.
+   Store the loop as a weak reference or compare `id(loop)` — do **not** hold a strong reference to a
+   closed loop, or the runner will pin dead loops in memory for the process lifetime.
+3. **`arun()` is documented as the way to reuse connections across calls**, because the caller owns one
+   long-lived loop there and the constraint does not exist.
+
+This is the main engineering argument for the 1 → 3 → 2 delivery order: Phase 3 provides the entrypoint
+where connection reuse is natural, so Phase 2 lands on solid ground.
+
+**Alternatives rejected**:
+
+- **Document the constraint and do nothing else** — leaves the default, documented Nornir usage pattern
+  (automatic connection handling) broken for async users, discoverable only as a confusing runtime error.
+- **Cache connections per-loop instead of per-host** — a second cache keyed on loop identity, with
+  `ConnectionAlreadyOpen` semantics to reconcile across two caches. More machinery, more edge cases, and
+  it makes leaked connections *more* likely rather than less.
+- **Keep one long-lived loop alive inside `AsyncRunner` across `run()` calls** — this is the tempting
+  one, and it is wrong: it means a background loop (and the thread question that follows) living in a
+  library object with no defined lifetime, no way to know when to close it, and cleanup that depends on
+  garbage collection.
+
+---
+
+## D12: Nornir's own internal tasks are synchronous (FR-016)
+
+**Added after the dual-lens critique (finding P8) — also a real defect in the first draft.**
+
+`Nornir.close_connections` (`nornir/core/__init__.py:160-164`) defines a **sync** inner task and
+submits it through `self.run(...)`. `Nornir.__exit__` calls it. So under D4's colour check,
+`with InitNornir(...) as nr:` would raise `SyncTaskOnAsyncRunnerError` on exit for every user with the
+async runner configured — the most idiomatic usage pattern in Nornir, broken by the framework's own
+housekeeping tripping the guard meant for user mistakes.
+
+**Decision**: `close_connections` becomes colour-aware. When the configured runner exposes `arun`, it
+dispatches an `async def` inner task that awaits `host.aclose_connections()` (which also closes sync
+connections) instead of the sync one. `__exit__` needs no change — it keeps calling
+`close_connections()`, which keeps being synchronous from the caller's perspective because
+`AsyncRunner.run` owns the loop.
+
+```
+def close_connections(self, on_good=True, on_failed=False) -> None:
+    if hasattr(self.runner, "arun"):
+        async def close(task): await task.host.aclose_connections()
+    else:
+        def close(task): task.host.close_connections()
+    self.run(task=close, on_good=on_good, on_failed=on_failed)
+```
+
+`aclose_connections` (Phase 3, D6) is the async-caller equivalent and shares the same inner task.
+
+**The general principle this establishes**: FR-009's colour rule governs **user** tasks. Nornir's own
+internal tasks must adapt to the configured runner, not be rejected by it. Any future internal task
+added to core must follow the same pattern — worth a comment at the dispatch site so the next person
+adding one does not reintroduce the bug.
+
+**Alternative rejected**: relax the colour check to accept sync tasks on the async runner and run them
+inline. That would fix this symptom by discarding FR-009's first half and the spec's explicit-colour
+assumption, and it would silently accept the blocking-call-in-async mistake the feature is trying to
+make visible. Fixing the caller is correct; weakening the check is not.
+
+---
+
 ## Open risks carried into the plan
 
 | Risk | Handling |
@@ -369,4 +452,8 @@ FR-014 documenting the non-blocking contract.
 | `Task.start` refactor touches the hottest path in the codebase | Pure refactor, existing suite is the gate (SC-001); no behavioural change except the D4 guard. |
 | Two new in-tree plugins need maintainer approval per Constitution II | Recorded as an assumption in the spec; FR-006 mandates them. |
 | Windows event-loop policy differences (Proactor default on 3.8+) | Reference plugin uses TCP loopback only — supported on all three platforms. No subprocess or signal APIs, which are where the Proactor gaps actually are. |
-| `num_workers=20` may disappoint the "thousands of hosts" story on first try | Documented prominently in the async howto with the explicit raise-it example. |
+| `num_workers=20` may disappoint the "thousands of hosts" story on first try | Documented prominently in the async howto, which **leads** with the high-concurrency example. `arun` logs the effective cap at debug (FR-017) so the cause is discoverable, and SC-009 makes "no worse than threaded at equal concurrency" falsifiable. |
+| Every existing third-party processor blocks the event loop, since printing results is what processors do — FR-014's "hooks must be non-blocking" describes no processor that exists today | Documented as a consequence, not just a contract: existing processors keep working, and one doing slow I/O throttles an async run. This is the honest motivation for Phase 4. |
+| Check-then-act race across the `await` in `aget_connection`: two coroutines opening the same host+connection concurrently both pass the `not in self.connections` test | Documented as unsupported, with a clear error rather than a confusing `ConnectionAlreadyOpen`. A per-host `asyncio.Lock` would fix it properly but puts loop-bound state on `Host`, which is precisely the D11 bug — so not now. Mark the ceiling and the upgrade path at the code site. |
+| One host raising `BaseException` (not `Exception`) escapes `astart`, and `gather` then cancels siblings and discards the whole `AggregatedResult` | Accepted: exact parity with `ThreadedRunner`, where the same escape surfaces from `future.result()`. Recorded so it is a known property at review rather than a surprise. |
+| `docs/adr/` is outside the Sphinx toctree, so adding a page there produces an orphan-document warning and `make docs` is a required gate | The toctree edit is an explicit task, not an implied one. |

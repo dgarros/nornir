@@ -35,6 +35,17 @@ lands in phases, each independently valuable:
 | 3 | A native `await nr.arun()` entrypoint for callers already inside an event loop. | US2 |
 | 4 | Async processor hooks. **Optional / deferred** — see Assumptions. | — |
 
+Phase 1 satisfies US1 for users who drive an async library directly inside their own task (an
+`httpx` or `asyncssh` call needs no Nornir connection plugin); Phase 2 adds the same capability
+through Nornir's managed connection lifecycle.
+
+**Delivery order is 1 → 3 → 2 → 4**, which is not the same as the phase numbering. Phase 3 depends
+only on Phase 1, delivers the highest-priority user story (US2), and — because it runs under a single
+caller-owned event loop — is the entrypoint that can safely hold connections across calls. Delivering
+it before Phase 2 means the async connection lifecycle lands on top of an entrypoint that does not
+have the loop-lifetime constraint described in the Edge Cases below. Phase numbers are kept as the
+PRD defines them; only the order in which they ship changes.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Write async tasks over an async transport (Priority: P1)
@@ -67,8 +78,8 @@ A platform engineer calls Nornir from inside a FastAPI (or any asyncio) handler 
 service's event loop is never blocked.
 
 **Why this priority**: This is the embedding story, the loudest request behind the feature, and the
-only one Phase 3 satisfies. It is P1 in importance but sequenced after Phase 1 because it builds on
-the async execution path.
+only one Phase 3 satisfies. It is P1 in importance and, per the delivery order above, ships in the
+first release alongside Phase 1 — it builds on the async execution path but on nothing else.
 
 **Independent Test**: From inside a running event loop, `await nr.arun(async_task)` and assert both
 that results come back and that the loop remained responsive during the run (a concurrent heartbeat
@@ -175,6 +186,17 @@ plugin, register it, and open/use/close it inside an async task — with no core
 - **Zero hosts selected**: unchanged from today — a warning, and an empty `AggregatedResult`.
 - **Cancellation of an in-flight `arun()`** (the caller's request is cancelled): the run MUST not
   leave orphaned tasks running past cancellation.
+- **An async connection outliving the event loop it was opened under.** Connections are cached on the
+  host and reused across runs by default. The loop-owning `run()` entrypoint creates and destroys an
+  event loop per call, so an async connection opened during one `run()` holds objects bound to a loop
+  that is closed before the next `run()` begins. Reusing it MUST NOT fail opaquely or hang: either the
+  connection is closed before its loop goes away, or the reuse attempt MUST raise a clear error naming
+  `arun()` as the way to hold connections across calls. See FR-015.
+- **Nornir's own internal tasks are synchronous.** `close_connections()` — and therefore the
+  `with nornir_object:` context-manager form, which calls it on exit — dispatches a sync task through
+  the configured runner. With an async runner configured this MUST still work; the colour rule in
+  FR-009 applies to user tasks, and MUST NOT make the framework's own housekeeping unusable. See
+  FR-016.
 
 ## Requirements *(mandatory)*
 
@@ -213,7 +235,18 @@ onward record decisions that the PRD left open or that follow from its edge case
   the non-blocking contract for task and processor code, embedding via `arun()`, and authoring an
   async connection plugin.
 - **FR-014**: Processor hooks MUST be documented as required to be non-blocking on the async path.
-  Async hook variants are Phase 4 and deferred (see Assumptions).
+  Async hook variants are Phase 4 and deferred (see Assumptions). Documentation MUST also state the
+  practical consequence: existing processors keep working, and a processor performing slow I/O will
+  throttle an async run.
+- **FR-015**: An async connection MUST NOT be reachable from an event loop other than the one it was
+  opened under. Either the connection is closed before that loop is torn down, or an attempt to reuse
+  it across loops MUST raise an error naming `arun()` as the supported way to reuse connections across
+  calls. Opaque failure or a hang is not acceptable.
+- **FR-016**: The framework's own internal sync tasks — `close_connections()` and the
+  context-manager exit that calls it — MUST work unchanged when an async runner is configured. The
+  task/runner colour rule in FR-009 constrains user tasks, not Nornir's housekeeping.
+- **FR-017**: The async runner MUST record its effective worker count in its logs, so a user
+  diagnosing throughput can see the configured cap without reading source.
 
 ### Key Entities
 
@@ -246,6 +279,18 @@ onward record decisions that the PRD left open or that follow from its edge case
   across the supported Python matrix (3.10–3.14) and platforms (Linux, macOS, Windows).
 - **SC-008**: Every error path in the Edge Cases section produces a message a user can act on
   without reading Nornir's source.
+- **SC-009**: At equal configured concurrency, an async run over N hosts is no worse than the
+  threaded run of its sync twin on wall-clock and memory, and does not grow OS threads with N. This is
+  what makes the low-per-host-overhead claim falsifiable; at the default worker count of 20 the async
+  runner is expected to merely match the threaded runner, and the overhead advantage appears only at
+  concurrency levels well above the default.
+- **SC-010**: `with nornir_object:` and `close_connections()` behave identically whether a sync or an
+  async runner is configured.
+
+### Rollback
+
+The feature is additive and selected by configuration, so rollback is setting `runner.plugin` back to
+`threaded`. There is no data migration, no persisted state, and no cleanup step.
 
 ## Scope
 
@@ -301,3 +346,19 @@ Decisions taken here that the source PRD left open, and defaults chosen where it
 - `docs/adr/0001-async-support.md` for the full design and the rejected alternatives (a parallel
   `AsyncNornir` class, an async-first facade, `unasync` codegen). **Note**: this ADR is referenced
   by the PRD but is not yet present in the repository.
+- **A tracking GitHub issue, which does not yet exist.** The constitution's Development Workflow
+  section requires that "Significant changes to the core MUST begin as a GitHub issue so the design can
+  be discussed before code is written". This feature qualifies. The issue must be filed and its number
+  recorded here before Phase 1 implementation begins; it is also the right place to obtain the two
+  maintainer sign-offs the plan's Complexity Tracking table calls for (approval for two new in-tree
+  plugins, and the sibling-protocol deviation from the PRD's wording).
+
+## Notes on concurrency semantics
+
+Async execution runs on a single-threaded event loop, which *removes* the data races the threaded
+runner tolerates today on shared inventory state (`Host` data mutation, `data.failed_hosts`). No
+locking is introduced because none is needed. The one place async is *more* exposed than threads is a
+check-then-act sequence across an `await`: two coroutines opening the same connection on the same host
+concurrently is deterministic in async where the GIL made it merely unlikely in threads. Concurrent
+`aget_connection` for the same host and connection name is therefore not supported and must fail
+clearly.

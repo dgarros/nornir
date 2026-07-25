@@ -41,6 +41,7 @@ retyping.
 | R3 | `run` MUST raise `RunnerInEventLoopError` when `asyncio.get_running_loop()` succeeds. It MUST NOT nest, patch, or replace the caller's loop. |
 | R4 | Loop-bound state (semaphores, queues, locks) MUST be created inside `arun`, not in `__init__`. |
 | R5 | Cancellation of the `arun` await MUST propagate to in-flight host executions. |
+| R6 | If `run` owns a loop, it MUST NOT leave async connections bound to that loop when it returns. |
 
 ---
 
@@ -76,6 +77,8 @@ class AsyncRunner:
 | Per-host failure | isolated — a raising host yields a failed `Result`, every other host still completes |
 | Reuse | one instance is safely reusable across separate `asyncio.run()` calls |
 | Selection by name | `async`, via the `nornir.plugins.runners` entry point |
+| Connection lifetime | `run()` closes async connections opened during the run before its loop is torn down (FR-015). `arun()` does not — its caller owns the loop, and cross-call connection reuse is supported there. |
+| Observability | effective `num_workers` logged at `debug` on `arun` entry (FR-017) |
 
 **Config selection**:
 
@@ -169,6 +172,29 @@ async def aclose_connections(self, on_good: bool = True, on_failed: bool = False
 
 `arun`'s signature is byte-for-byte the same as `run`'s. `run` itself is **unchanged** — same
 signature, same behaviour, same exceptions (FR-002).
+
+### Changed behaviour on an existing member (Phase 1)
+
+`Nornir.close_connections` keeps its exact signature and return type, but builds an `async def` inner
+task when the configured runner exposes `arun`:
+
+```python
+def close_connections(self, on_good: bool = True, on_failed: bool = False) -> None:
+    if hasattr(self.runner, "arun"):
+        async def close(task: Task) -> None:
+            await task.host.aclose_connections()
+    else:
+        def close(task: Task) -> None:
+            task.host.close_connections()
+    self.run(task=close, on_good=on_good, on_failed=on_failed)
+```
+
+**Why this is required, not cosmetic**: the inner task was unconditionally sync, so under `AsyncRunner`
+the FR-009 colour check would reject Nornir's own housekeeping and `with nornir_object:` would raise on
+exit for every async user (FR-016, research.md D12). `__exit__` is untouched.
+
+**The rule this establishes**: FR-009's colour check constrains *user* tasks. Nornir's internal tasks
+adapt to the configured runner. Ships in **Phase 1**, alongside `AsyncRunner` itself.
 
 **Guarantee for FR-003 / SC-003**: while `await nr.arun(...)` is in flight, other coroutines on the
 caller's loop continue to be scheduled.
@@ -294,6 +320,7 @@ class SyncTaskOnAsyncRunnerError(NornirAsyncError): ...
 class AsyncTaskOnSyncRunnerError(NornirAsyncError): ...
 class RunnerNotAsyncError(NornirAsyncError): ...
 class ConnectionNotAsync(ConnectionException): ...
+class ConnectionLoopMismatchError(ConnectionException): ...
 ```
 
 Every message MUST name the offending object *and* the corrective action (SC-008). For example:
@@ -317,5 +344,7 @@ Every message MUST name the offending object *and* the corrective action (SC-008
 | `SerialRunner`, `ThreadedRunner` | unchanged |
 | `serial` / `threaded` entry points | unchanged |
 | `Task.start` | one new guard, previously-broken input only |
+| `Nornir.close_connections` | signature unchanged; inner task adapts to the runner's colour (FR-016) |
+| `Nornir.__enter__` / `__exit__` | unchanged |
 
 **Semver verdict**: MINOR.
