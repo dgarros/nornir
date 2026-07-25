@@ -46,6 +46,20 @@ it before Phase 2 means the async connection lifecycle lands on top of an entryp
 have the loop-lifetime constraint described in the Edge Cases below. Phase numbers are kept as the
 PRD defines them; only the order in which they ship changes.
 
+## Clarifications
+
+### Session 2026-07-25
+
+- Q: Should async tests use `pytest-asyncio`, or plain `asyncio.run()` in sync test functions? → A: Use `pytest-asyncio`. This reverses the earlier planning decision (research.md D9) that avoided the dependency.
+- Q: Which `pytest-asyncio` mode? → A: `strict` — every async test carries an explicit `@pytest.mark.asyncio`.
+- Q: Does the new dev dependency land in its own PR, per the constitution's "Dependency updates MUST land in their own dedicated pull request", or inside PR #1 under the "what its own code strictly requires" carve-out? → A: Inside PR #1.
+
+**Consequence that follows, not a separate choice**: the loop-boundary tests must stay **synchronous**
+`def test_*` functions. A `pytest-asyncio`-managed test always runs inside a live event loop, so it
+cannot assert the no-loop-running case that the loop-owning `nr.run()` entrypoint depends on (FR-010).
+The suite therefore mixes both styles deliberately: `@pytest.mark.asyncio` for anything exercising
+`arun` or awaiting directly, plain sync tests for everything reached through `nr.run()`.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Write async tasks over an async transport (Priority: P1)
@@ -217,7 +231,9 @@ onward record decisions that the PRD left open or that follow from its edge case
 - **FR-006**: Core MUST ship a reference async runner and a reference async connection plugin
   exercising the end-to-end path.
 - **FR-007**: Async concurrency MUST be built on the Python standard library's async facilities; the
-  core MUST NOT take a new runtime dependency for this feature.
+  core MUST NOT take a new **runtime** dependency for this feature. This constrains what Nornir ships to
+  users; it does not constrain the test toolchain, so the `pytest-asyncio` **development** dependency
+  agreed in Clarifications does not conflict with it.
 - **FR-008**: The async runner's default worker count MUST match the existing threaded default of
   20, and MUST be overridable both programmatically and through configuration in the same way the
   threaded runner's is.
@@ -321,8 +337,16 @@ Decisions taken here that the source PRD left open, and defaults chosen where it
 
 - **Standard-library asyncio over anyio** (PRD open question 1). The constitution forbids the core
   taking a new runtime dependency to serve a single use case, and asyncio covers everything Phases
-  1–3 need. Consequence: the "new dependency" governance gate is **not** crossed. Trio
-  compatibility is not offered; if it is later wanted, it belongs in an external runner plugin.
+  1–3 need. Consequence: the "new dependency" governance gate is **not crossed for runtime
+  dependencies** — Nornir still ships with `ruamel.yaml` as its only one. One **development**
+  dependency is added, `pytest-asyncio` (see Clarifications), which is a test-toolchain change rather
+  than a change to what users install. Trio compatibility is not offered; if it is later wanted, it
+  belongs in an external runner plugin.
+- **Async tests use `pytest-asyncio` in `strict` mode**, with the dependency landing inside PR #1
+  (Clarifications, 2026-07-25). It is declared unpinned (`*`) in the `dev` dependency group, per the
+  constitution's rule that development dependencies are unpinned except `ruff`. Loop-boundary tests stay
+  synchronous, because a `pytest-asyncio`-managed test always has a running loop and so cannot assert
+  the no-loop case FR-010 requires.
 - **Default async worker count is 20** (PRD open question 2), matching `ThreadedRunner`. Coroutines
   are cheap, but the cap exists to protect devices, not the client — so consistency and
   predictability win over a higher default. Users who want thousands in flight raise it explicitly.
@@ -349,6 +373,12 @@ Decisions taken here that the source PRD left open, and defaults chosen where it
 
 - The existing pluggable runner seam (`RunnerPlugin`), which already owns all concurrency.
 - The existing `nornir.plugins.runners` and `nornir.plugins.connections` entry points.
+- **`pytest-asyncio`** — a new development dependency (Clarifications, 2026-07-25), unpinned in the `dev`
+  group, configured with `asyncio_mode = "strict"`. This requires creating a
+  `[tool.pytest.ini_options]` table in `pyproject.toml`, which does not currently exist. **Note**: the
+  existing `[tool.pytest]` table is dead configuration — pytest reads `[tool.pytest.ini_options]`, so its
+  `filterwarnings` entry has never applied. Creating the live table must not silently adopt that stale
+  entry along with it.
 - `docs/adr/0001-async-support.md` for the full design and the rejected alternatives (a parallel
   `AsyncNornir` class, an async-first facade, `unasync` codegen). **Note**: this ADR is referenced
   by the PRD but is not yet present in the repository.

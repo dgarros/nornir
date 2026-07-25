@@ -42,17 +42,23 @@ bind to a loop that `asyncio.run` has already closed (D11).
 
 **Language/Version**: Python 3.10+ (`requires-python = ">=3.10"`; classifiers 3.10 → 3.14)
 
-**Primary Dependencies**: stdlib `asyncio` only. Runtime dependencies remain exactly
-`ruamel.yaml>=0.17` — **no new runtime or development dependency**, and `uv.lock` is untouched
-(research.md D1, D9). `asyncio.TaskGroup` is deliberately unavailable to us: it is 3.11+ and the
-matrix includes 3.10.
+**Primary Dependencies**: stdlib `asyncio` only at runtime. Runtime dependencies remain exactly
+`ruamel.yaml>=0.17` — **no new runtime dependency** (FR-007, research.md D1). **One new development
+dependency**: `pytest-asyncio`, unpinned in the `dev` group, per the maintainer clarification of
+2026-07-25 (spec.md → Clarifications; research.md D9 revised). `uv.lock` therefore *does* change, in
+PR #1 only. `asyncio.TaskGroup` is deliberately unavailable to us: it is 3.11+ and the matrix
+includes 3.10.
 
 **Storage**: N/A — "Data / persistence: none". No new data structures; `Result`, `MultiResult`,
 `AggregatedResult`, `Inventory`, `Config` are reused unchanged (FR-005).
 
-**Testing**: pytest via `make pytest`; async tests are plain sync `def test_*` calling
-`asyncio.run(...)` — `pytest-asyncio` is **not** added (research.md D9). nbval executes the docs
-notebooks. Coverage via `coverage run --source=nornir`.
+**Testing**: pytest via `make pytest`, with **`pytest-asyncio` in `asyncio_mode = "strict"`** — every
+async test carries an explicit `@pytest.mark.asyncio` (research.md D9, revised). The suite deliberately
+mixes styles: async tests for anything awaiting `arun`/`astart`, plain sync tests for everything reached
+through the loop-owning `nr.run()`, because a plugin-managed test always has a running loop and so cannot
+assert the no-loop case FR-010 depends on. nbval executes the docs notebooks — **unaffected**, since
+notebook cells keep using `asyncio.run(...)` for the copy-pasteability reason in D10. Coverage via
+`coverage run --source=nornir`.
 
 **Target Platform**: Linux, macOS, Windows — all first-class (Constitution IV). The reference plugin
 uses TCP loopback only, avoiding the subprocess/signal APIs where Windows' Proactor loop actually
@@ -92,7 +98,7 @@ Public surface grows by 1 runner, 2 protocols, 9 methods, 6 exceptions, 2 entry 
 | Principle | Verdict | Evidence from the design |
 |-----------|---------|--------------------------|
 | I | ✅ PASS | No new indirection between `nr.run()` and the user's function beyond the existing `Task.start` equivalent. |
-| II | ⚠️ JUSTIFIED | Concurrency stays entirely behind the runner seam — `AsyncRunner` adds no concurrency code to core. `ruamel.yaml` remains the only runtime dependency; asyncssh/httpx were **rejected** specifically to hold this line (research.md D8). Both new in-tree plugins are mandated by FR-006. |
+| II | ⚠️ JUSTIFIED | Concurrency stays entirely behind the runner seam — `AsyncRunner` adds no concurrency code to core. `ruamel.yaml` remains the only **runtime** dependency; asyncssh/httpx were **rejected** specifically to hold this line (research.md D8). One development dependency (`pytest-asyncio`) is added by maintainer direction — a test-toolchain change, not a change to what users install. Both new in-tree plugins are mandated by FR-006. |
 | III | ✅ PASS | Every new signature in contracts/public-api.md is fully annotated. The `_start_*` refactor removes duplication rather than adding suppressions. |
 | IV | ✅ PASS | No new dependency to break on any platform. Semaphore created per-run, so no loop-binding surprises. Non-blocking test asserts tick advancement, not wall-clock — avoids the flake pattern in the existing `test_blocking_task_multithreading`. |
 | V | ✅ PASS | D10 fixes the notebook approach (`asyncio.run` in cells, not top-level await) so nbval output stays genuine. Writing the missing `docs/adr/0001-async-support.md` is now a task. |
@@ -253,6 +259,7 @@ existing suite is least likely to catch.
 | **`AsyncConnectionPlugin` as a sibling protocol** instead of "optional `aopen`/`aclose` members on `ConnectionPlugin`" as the PRD words it | `typing.Protocol` has no optional members. Adding them to `ConnectionPlugin` makes them required for structural conformance, so every third-party sync plugin (netmiko, napalm, scrapli, …) stops conforming under mypy — violating FR-004's own "without breaking existing sync plugins" and the Principle VI warning that these protocols break "every conforming plugin at once, with no inheritance error to catch it". | A default `NotImplementedError` body does not help: mypy still requires the member on the implementor. `@runtime_checkable` only checks presence, so it restores nothing for type-checking and still needs the `hasattr` probe. The sibling protocol keeps one registry, one config surface, and zero breakage. **Deviates from the PRD's literal wording — needs sign-off.** |
 | **`Task.start` gains an awaitable guard** — a behavioural change on the sync path, in a feature whose FR-002 promises the sync path is untouched | Without it, an `async def` task on `ThreadedRunner` "succeeds" with `Result(result=<coroutine object>)` and only a bare `RuntimeWarning: coroutine was never awaited` to show for it. FR-009 requires the mismatch be actionable. | Leaving it silent means the most likely first-time async mistake produces a green run with garbage results. The change affects **only** input that was already broken, so no working sync code is impacted — FR-002 is satisfied in substance. |
 | **Reference plugin is stdlib-only** (`asyncio.open_connection`) rather than the asyncssh/httpx skeleton the PRD suggests | Both asyncssh and httpx would be new **runtime** dependencies on core, which Principle II forbids for a single plugin's use case and FR-007 rules out. `asyncio.open_connection` still exercises real non-blocking socket I/O, so the reference remains credible. | A pure in-memory fake would avoid sockets entirely but would never prove async I/O works, making it a poor template (SC-004). A realistic transport reference belongs in an external package — "capability at the edge". |
+| **`pytest-asyncio` added as a dev dependency inside PR #1**, rather than in the dedicated dependency PR the constitution's Quality Gates section calls for | Maintainer direction, 2026-07-25 (spec.md → Clarifications). The same section's next sentence permits a feature PR to change dependencies "beyond what its own code strictly requires" — and the new async tests do strictly require a driver. Reading the two sentences together, an in-PR addition of exactly one strictly-required dev dependency is permitted. | A dedicated PR #0 was offered and declined; it would keep the `uv.lock` diff isolated and reviewable on its own, at the cost of an extra PR. Reviewers should still check that `uv.lock` in PR #1 contains **only** `pytest-asyncio` and its transitive deps — nothing opportunistic. |
 
 ## Known gaps carried forward
 
@@ -279,6 +286,13 @@ existing suite is least likely to catch.
   Mitigated by a loud docstring and comments marking exactly where a real plugin authenticates — not by
   adding auth to a demo.
 - **Trio is not supported.** An anyio-based runner belongs in an external plugin package.
+- **The critique's E15 finding ("Zero new dependencies, runtime or development") is superseded** by the
+  2026-07-25 clarification. The runtime half still holds absolutely and remains a review red flag; the
+  development half no longer does. `uv.lock` changes in PR #1 and only in PR #1.
+- **`[tool.pytest]` in `pyproject.toml` is dead configuration** — pytest reads
+  `[tool.pytest.ini_options]`, which does not exist yet. Creating it for `asyncio_mode` must not silently
+  adopt the stale `filterwarnings` entry, which would start suppressing a warning the suite currently
+  shows.
 
 ## Open questions for the maintainer
 

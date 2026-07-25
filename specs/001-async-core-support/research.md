@@ -302,16 +302,49 @@ accepting the PRD grants that approval.
 
 ---
 
-## D9: Testing approach — no new test dependency
+## D9: Testing approach — `pytest-asyncio` in strict mode
 
-**Decision**: async tests are ordinary sync `def test_*` functions that call `asyncio.run(...)` on an
-async helper. **`pytest-asyncio` is not added.**
+> **Revised 2026-07-25 by maintainer direction** (spec.md → Clarifications). The original decision here
+> was to avoid the dependency and drive every async test through `asyncio.run()` in a sync test function.
+> That is reversed: `pytest-asyncio` is now the test driver. The superseded reasoning is kept at the
+> bottom of this section, because it records a real trade-off rather than a mistake.
 
-**Rationale**: `pytest-asyncio` would be a legitimate dev dependency, but the constitution requires
-dependency changes to land in their own dedicated PR — an avoidable coupling. Every test this feature
-needs is expressible with `asyncio.run()`, including the "called from inside a running loop" cases
-(which need an explicit loop anyway, and where a plugin's auto-loop management would get in the way).
-Zero new dependencies, and it keeps `uv.lock` untouched.
+**Decision**: add `pytest-asyncio` as a development dependency and use `asyncio_mode = "strict"`, so
+every async test carries an explicit `@pytest.mark.asyncio`. The dependency lands **inside PR #1**, under
+the constitution's "beyond what its own code strictly requires" carve-out, rather than in a dedicated
+dependency PR.
+
+**Rationale**: `pytest-asyncio` is the idiomatic way to test async Python, and it removes the
+`asyncio.run(...)`-wrapper boilerplate from every async test in the suite. `strict` mode over `auto`
+because it is `pytest-asyncio`'s own default (so behaviour will not shift under a version bump), because
+implicit collection changes are exactly the kind of surprise a test suite should not have, and because an
+explicit marker mirrors this feature's own explicit-task-colour principle.
+
+**Declaration details**:
+
+- Unpinned (`*`) in the `dev` dependency group — the constitution makes development dependencies unpinned
+  except `ruff`.
+- `asyncio_mode = "strict"` requires a `[tool.pytest.ini_options]` table in `pyproject.toml`, which **does
+  not currently exist**.
+- **Gotcha**: the existing `[tool.pytest]` table (`pyproject.toml:307`) is **dead configuration** —
+  pytest reads `[tool.pytest.ini_options]`, so its `filterwarnings` entry ignoring
+  `ConflictingConfigurationWarning` has never actually applied. Creating the live table must not blindly
+  absorb that stale entry: doing so would start suppressing a warning the suite currently surfaces, which
+  is a behavioural change to test output smuggled in under a dependency addition. Move it deliberately or
+  leave it where it is, but decide rather than inherit.
+
+**Consequence — the suite deliberately mixes both styles.** This is forced, not stylistic:
+
+| Test kind | Style | Why |
+|-----------|-------|-----|
+| Anything awaiting `arun`, `astart`, `arun` subtasks, or an async connection | `@pytest.mark.asyncio async def` | needs a live loop, which is what the plugin provides |
+| Anything reached through `nr.run()` — the loop-owning entrypoint | plain sync `def` | `AsyncRunner.run()` calls `asyncio.run()`, which **raises** if a loop is already running |
+| The FR-010 loop guard specifically | plain sync `def`, creating the loop by hand | must assert both the no-loop-running and loop-running cases; a plugin-managed test can only ever be the latter |
+
+A `pytest-asyncio`-managed test always has a running loop, so it structurally cannot exercise the
+no-loop path. Marking the `nr.run()` tests async would turn every one of them into a
+`RunnerInEventLoopError` — the tests would "pass" at asserting the wrong thing. Worth a comment in the
+test modules, because it is a non-obvious trap for the next contributor.
 
 **Test shapes**, per the spec's testing decisions (external behaviour, not event-loop internals):
 
@@ -333,6 +366,19 @@ should not copy that pattern.
 
 **On thread-count (SC-006)**: `threading.active_count()` before vs after, asserting it did not grow
 with host count. Cheap and stable — no per-host thread is the actual claim.
+
+### Superseded reasoning (kept for the record)
+
+The original decision avoided `pytest-asyncio` on the grounds that the constitution requires dependency
+updates to land in their own dedicated pull request, making the dependency an avoidable coupling, and that
+every test the feature needs is expressible with `asyncio.run()` — keeping `uv.lock` untouched and the
+dependency count at zero.
+
+Both halves were true. The maintainer's call weighs the ergonomics of the idiomatic tool above the cost of
+one dev dependency, and reads the constitution's "beyond what its own code strictly requires" clause as
+permitting it in-PR. Recorded rather than deleted so the trade-off is visible if the dependency ever
+becomes a maintenance burden. Note that the *runtime* dependency position is unchanged and still absolute:
+`ruamel.yaml` remains Nornir's only runtime dependency, and the anyio rejection in D1 stands untouched.
 
 ---
 

@@ -12,8 +12,22 @@ invariants in [data-model.md](data-model.md).
 uv sync --locked
 ```
 
-No new dependencies are introduced — neither runtime nor development (research.md D1, D9). If
-`uv.lock` changes while implementing this feature, something has gone wrong.
+**No new runtime dependency** — `ruamel.yaml` stays Nornir's only one (FR-007, research.md D1). **One
+new development dependency**: `pytest-asyncio`, unpinned in the `dev` group, with
+`asyncio_mode = "strict"` in a new `[tool.pytest.ini_options]` table (research.md D9). `uv.lock`
+therefore changes in **PR #1 only**; a `uv.lock` diff in PR #2 or PR #3, or one in PR #1 containing
+anything beyond `pytest-asyncio` and its transitive dependencies, is a defect.
+
+**Which test style to use** — this is forced, not stylistic:
+
+| Testing… | Style |
+|----------|-------|
+| `arun`, `astart`, `task.arun`, async connections — anything awaited directly | `@pytest.mark.asyncio async def test_…` |
+| anything reached through `nr.run()` | plain sync `def test_…` |
+
+`AsyncRunner.run()` calls `asyncio.run()`, which **raises** when a loop is already running. A
+`pytest-asyncio`-managed test always has a running loop, so marking the `nr.run()` tests async would turn
+every one of them into a `RunnerInEventLoopError` — they would pass while asserting the wrong thing.
 
 ## Gates
 
@@ -23,14 +37,21 @@ make docker-tests   # reproduces the CI Linux environment
 ```
 
 `make tests` passing with **no edits to existing tests** is the mechanical proof of SC-001 and FR-002.
-Treat any change to a pre-existing test file (other than the two noted below) as a signal that
+Treat any change to a pre-existing test file (other than those noted below) as a signal that
 backward compatibility broke.
 
-Two pre-existing tests legitimately need updating:
+Pre-existing files that legitimately need updating:
 
 - `tests/core/test_registered_plugins.py` — asserts on the registered plugin set, which now includes
   `async` and `async_echo`.
+- `tests/core/test_processors.py` — gains the hook-ordering assertion that pins the `Task._start_*`
+  refactor.
+- `pyproject.toml` — the `pytest-asyncio` dev dependency and the new `[tool.pytest.ini_options]` table.
 - Any test asserting the exact set of `nornir.core.exceptions` members, if one exists.
+
+Adding `pytest-asyncio` must not change the outcome of a single existing test. If the existing suite's
+results shift, suspect the new `[tool.pytest.ini_options]` table — see the dead-config gotcha in the
+Prerequisites.
 
 ---
 
@@ -116,7 +137,8 @@ assert threading.active_count() <= before      # not before + len(hosts)
 ## Scenario 4 — Await from inside an event loop (SC-003, FR-003, US2)
 
 ```python
-async def main():
+@pytest.mark.asyncio
+async def test_arun_does_not_block_the_loop(nornir):
     ticks = 0
     async def heartbeat():
         nonlocal ticks
@@ -125,13 +147,11 @@ async def main():
             ticks += 1
 
     hb = asyncio.create_task(heartbeat())
-    result = await nr.with_runner(AsyncRunner()).arun(gather_facts)
+    result = await nornir.with_runner(AsyncRunner()).arun(gather_facts)
     hb.cancel()
 
     assert not result.failed
     assert ticks > 1, "event loop was blocked"
-
-asyncio.run(main())
 ```
 
 **Expected**: results come back and `ticks > 1`. Assert that the heartbeat *advanced*, never a
@@ -153,11 +173,14 @@ async def collect():
 Each of these must raise a Nornir exception whose message names the fix:
 
 ```python
-# 5a. Loop-owning run() from inside a loop -> message names arun()
-async def bad():
-    nr.with_runner(AsyncRunner()).run(gather_facts)
-with pytest.raises(RunnerInEventLoopError, match="arun"):
-    asyncio.run(bad())
+# 5a. Loop-owning run() from inside a loop -> message names arun().
+# This one IS an async test: it needs a live loop for run() to object to.
+@pytest.mark.asyncio
+async def test_run_inside_loop_raises(nornir):
+    with pytest.raises(RunnerInEventLoopError, match="arun"):
+        nornir.with_runner(AsyncRunner()).run(gather_facts)
+    # and the loop is still usable afterwards — no patching
+    await asyncio.sleep(0)
 
 # 5b. Sync task on the async runner -> raised before any host runs
 with pytest.raises(SyncTaskOnAsyncRunnerError, match="async def"):
@@ -173,11 +196,15 @@ with warnings.catch_warnings(record=True) as caught:
 assert not any("never awaited" in str(x.message) for x in caught)
 
 # 5d. arun() with a sync-only runner
-with pytest.raises(RunnerNotAsyncError, match="AsyncRunner"):
-    asyncio.run(nr.with_runner(ThreadedRunner()).arun(gather_facts))
+@pytest.mark.asyncio
+async def test_arun_with_sync_runner(nornir):
+    with pytest.raises(RunnerNotAsyncError, match="AsyncRunner"):
+        await nornir.with_runner(ThreadedRunner()).arun(gather_facts)
 ```
 
-5a must also leave the caller's loop usable afterwards — no patching (PRD edge case).
+Note the split: 5b and 5c go through `nr.run()` and so are **plain sync tests**; 5a and 5d need a live
+loop and so are `@pytest.mark.asyncio`. 5a must also leave the caller's loop usable afterwards — no
+patching (PRD edge case).
 
 ---
 
@@ -205,11 +232,9 @@ async def echo_task(task):
     return await conn.send("hello")
 
 nr = InitNornir(config_file="config.yaml")
-try:
-    result = nr.with_runner(AsyncRunner()).run(echo_task)
-    assert result["host1"][0].result == "hello"
-finally:
-    asyncio.run(nr.aclose_connections())
+result = nr.with_runner(AsyncRunner()).run(echo_task)
+assert result["host1"][0].result == "hello"
+# no manual cleanup needed: run() closes async connections before its loop exits (FR-015)
 ```
 
 Tests start a loopback echo server with `asyncio.start_server` — no real devices, works on Linux,
@@ -239,17 +264,19 @@ assert nr.inventory.hosts["host1"].connections == {}             # closed, not l
 
 # 8b. A connection opened by hand outside the runner, then reached from a different
 # loop, raises an actionable error rather than hanging or an opaque RuntimeError.
-host = nr.inventory.hosts["host1"]
-asyncio.run(host.aopen_connection("async_echo", nr.config))
-with pytest.raises(ConnectionLoopMismatchError, match="arun"):
-    asyncio.run(host.aget_connection("async_echo", nr.config))
+# Stays a SYNC test: it needs two distinct loops, which one async test cannot provide.
+def test_cross_loop_reuse_raises(nornir):
+    host = nornir.inventory.hosts["host1"]
+    asyncio.run(host.aopen_connection("async_echo", nornir.config))
+    with pytest.raises(ConnectionLoopMismatchError, match="arun"):
+        asyncio.run(host.aget_connection("async_echo", nornir.config))
 
 # 8c. Under arun(), one caller-owned loop -> reuse across calls is supported.
-async def two_runs():
-    assert not (await nr.arun(echo_task)).failed
-    assert not (await nr.arun(echo_task)).failed    # same loop, cache reused
-    await nr.aclose_connections()
-asyncio.run(two_runs())
+@pytest.mark.asyncio
+async def test_connection_reuse_under_arun(nornir):
+    assert not (await nornir.arun(echo_task)).failed
+    assert not (await nornir.arun(echo_task)).failed    # same loop, cache reused
+    await nornir.aclose_connections()
 ```
 
 **Expected**: 8a and 8c pass; 8b raises with a message naming `arun()`. Also assert no strong reference
@@ -314,7 +341,8 @@ Land this assertion **with the refactor commit**, before any async behaviour is 
 ## Scenario 11 — Cancellation orphans nothing (spec edge case, P9)
 
 ```python
-async def main():
+@pytest.mark.asyncio
+async def test_cancellation_orphans_nothing(nornir):
     started = finished = 0
     async def slow(task):
         nonlocal started, finished
@@ -322,7 +350,7 @@ async def main():
         await asyncio.sleep(5)
         finished += 1
 
-    run = asyncio.create_task(nr.with_runner(AsyncRunner(num_workers=5)).arun(slow))
+    run = asyncio.create_task(nornir.with_runner(AsyncRunner(num_workers=5)).arun(slow))
     await asyncio.sleep(0.1)
     run.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -331,8 +359,6 @@ async def main():
     assert started > 0                       # work had begun
     await asyncio.sleep(0.2)
     assert finished == 0                     # nothing survived cancellation
-
-asyncio.run(main())
 ```
 
 **Expected**: cancellation propagates to every in-flight host and no coroutine completes afterwards.

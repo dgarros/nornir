@@ -114,3 +114,28 @@ for the maintainer", to be answered on the tracking issue that task T001 gates o
 
 Plus the two sign-offs above (A2, A3), and the constitutional prerequisite that the tracking GitHub issue
 be filed at all — none of which is an alignment defect.
+
+---
+
+## 5. Addendum — clarification of 2026-07-25 (post-check)
+
+After this check ran, the maintainer directed that async tests use **`pytest-asyncio`** (`strict` mode,
+dependency inside PR #1) instead of plain `asyncio.run()` in sync test functions. Recorded in spec.md →
+Clarifications; research.md D9 revised.
+
+**Verdict unchanged: ⚠️ MINOR DRIFT.** This does not affect PRD alignment:
+
+- The PRD's **Testing Decisions** section specifies test *levels and shapes* — "exercise external
+  behaviour, not the event-loop internals"; unit coverage of semaphore bounding and gather semantics;
+  integration against a loopback/echo backend; an E2E run asserting `AggregatedResult` shape parity. It
+  names **no test framework**. Every one of those shapes is still delivered, unchanged (tasks T013–T016,
+  T025, T051–T052, T056).
+- The PRD's **Governance Gates** list "New dependency — pending the anyio vs stdlib asyncio decision".
+  That gate is about the *runtime* concurrency library, and it remains resolved as **not crossed**:
+  `ruamel.yaml` is still Nornir's only runtime dependency and the anyio rejection stands. A dev-only test
+  driver is a different category, and the spec's Assumptions now distinguish the two explicitly.
+- No functional requirement, success criterion, user story, phase definition, or scope boundary changed.
+
+The only PRD-adjacent nuance is that the constitution's Quality Gates section prefers dependency updates
+in a dedicated PR. That is a **constitution** question, not a PRD one; the maintainer chose the in-PR
+reading and it is recorded in plan.md → Complexity Tracking for review.

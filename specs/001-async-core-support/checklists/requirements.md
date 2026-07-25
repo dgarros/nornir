@@ -84,3 +84,24 @@ be resolved from inside this workflow — filing it is the maintainer's action.
 **Requirement count grew from 14 to 17 and success criteria from 8 to 10.** The additions are all
 constraints the source PRD implies but does not state (its edge-case list stops at three items); none
 contradicts it. Verified against the source PRD during the alignment check.
+
+### Validation notes (iteration 3 — post-clarify, 2026-07-25)
+
+Re-validated after the maintainer clarification switching async tests from plain `asyncio.run()` to
+`pytest-asyncio` in `strict` mode, with the dependency landing inside PR #1. All 16 checklist items still
+pass; no item changed state.
+
+The one item worth re-checking explicitly was **"No implementation details (languages, frameworks,
+APIs)"**. The new Clarifications section names a test framework, which is a tooling detail rather than
+product behaviour. It stays because a clarification session is required to record its answers verbatim in
+the spec, and because the decision has a consequence a reader must know: the test suite mixes async and
+sync test styles, and that split is forced by FR-010 rather than chosen. The detail is confined to
+Clarifications, Assumptions, and Dependencies — no user story, functional requirement, or success
+criterion describes tooling.
+
+**FR-007 was tightened rather than weakened.** It already said "runtime dependency"; it now says so
+explicitly enough that nobody reads it as forbidding `pytest-asyncio`. Nornir's runtime dependency set is
+unchanged at exactly `ruamel.yaml`, and the anyio rejection stands.
+
+No requirement, success criterion, user story, or scope boundary changed. The PRD says nothing about a
+test framework, so this does not affect PRD alignment — recorded in `alignment-check.md`.
