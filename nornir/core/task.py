@@ -153,6 +153,57 @@ class Task:
             r = self._start_exception(e, host)
         return self._start_after(r, host)
 
+    async def astart(self, host: "Host") -> "MultiResult":
+        """
+        Async counterpart of :meth:`start`: awaits the task function instead of calling it.
+        Identical in every other respect — it shares the very same helpers.
+
+        Arguments:
+            host (:obj:`nornir.core.inventory.Host`): Host we are operating with. Populated right
+              before calling the ``task``
+
+        Returns:
+            host (:obj:`nornir.core.task.MultiResult`): Results of the task and its subtasks
+        """
+        self._start_before(host)
+        try:
+            logger.debug("Host %r: running task %r", self.host.name, self.name)
+            r = self._start_result(await self.task(self, **self.params), host)
+        except Exception as e:
+            r = self._start_exception(e, host)
+        return self._start_after(r, host)
+
+    def _run_before(self, task: Callable[..., Any], kwargs: Dict[str, Any]) -> "Task":
+        """Build the subtask, inheriting this task's severity level and parentage."""
+        if not self.host:
+            msg = (
+                "You have to call this after setting host and nornir attributes. ",
+                "You probably called this from outside a nested task",
+            )
+            raise Exception(msg)
+
+        if "severity_level" not in kwargs:
+            kwargs["severity_level"] = self.severity_level
+
+        return Task(
+            task,
+            self.nornir,
+            global_dry_run=self.global_dry_run,
+            processors=self.processors,
+            parent_task=self,
+            **kwargs,
+        )
+
+    def _run_after(self, run_task: "Task", r: "MultiResult") -> "MultiResult":
+        """Record the subtask's result and stop the grouped task if it failed."""
+        self.results.append(r[0] if len(r) == 1 else cast("Result", r))
+
+        if r.failed:
+            # Without this we will keep running the grouped task
+            raise NornirSubTaskError(task=run_task, result=r)
+
+        return r
+
     def run(self, task: Callable[..., Any], **kwargs: Any) -> "MultiResult":
         """
         This is a utility method to call a task from within a task. For instance:
@@ -165,32 +216,24 @@ class Task:
 
         This method will ensure the subtask is run only for the host in the current thread.
         """
-        if not self.host:
-            msg = (
-                "You have to call this after setting host and nornir attributes. ",
-                "You probably called this from outside a nested task",
-            )
-            raise Exception(msg)
+        run_task = self._run_before(task, kwargs)
+        return self._run_after(run_task, run_task.start(self.host))
 
-        if "severity_level" not in kwargs:
-            kwargs["severity_level"] = self.severity_level
+    async def arun(self, task: Callable[..., Any], **kwargs: Any) -> "MultiResult":
+        """
+        Async counterpart of :meth:`run`: call an async subtask from within an async task.
 
-        run_task = Task(
-            task,
-            self.nornir,
-            global_dry_run=self.global_dry_run,
-            processors=self.processors,
-            parent_task=self,
-            **kwargs,
-        )
-        r = run_task.start(self.host)
-        self.results.append(r[0] if len(r) == 1 else cast("Result", r))
+            async def grouped_tasks(task):
+                await task.arun(my_first_task)
+                await task.arun(my_second_task)
 
-        if r.failed:
-            # Without this we will keep running the grouped task
-            raise NornirSubTaskError(task=run_task, result=r)
+            nornir.with_runner(AsyncRunner()).run(grouped_tasks)
 
-        return r
+        Raises :obj:`nornir.core.exceptions.NornirSubTaskError` if the subtask failed, exactly
+        as :meth:`run` does.
+        """
+        run_task = self._run_before(task, kwargs)
+        return self._run_after(run_task, await run_task.astart(self.host))
 
     def is_dry_run(self, override: Optional[bool] = None) -> bool:
         """

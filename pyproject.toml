@@ -24,6 +24,7 @@ Repository = "https://github.com/nornir-automation/nornir"
 [project.entry-points."nornir.plugins.runners"]
 serial = "nornir.plugins.runners:SerialRunner"
 threaded = "nornir.plugins.runners:ThreadedRunner"
+async = "nornir.plugins.runners:AsyncRunner"
 
 [project.entry-points."nornir.plugins.inventory"]
 SimpleInventory = "nornir.plugins.inventory.simple:SimpleInventory"

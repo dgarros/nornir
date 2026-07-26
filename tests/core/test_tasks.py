@@ -1,11 +1,15 @@
 import asyncio
 import functools
 import logging
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
+
+import pytest
 
 from nornir.core import Nornir
 from nornir.core.exceptions import NornirSubTaskError
-from nornir.core.task import Result, Task, is_async_task
+from nornir.core.inventory import Host
+from nornir.core.processor import Processors
+from nornir.core.task import MultiResult, Result, Task, is_async_task
 
 
 class CustomException(Exception):
@@ -82,6 +86,35 @@ class AsyncCallableTask:
     async def __call__(self, task: Task) -> Result:
         await asyncio.sleep(0)
         return Result(host=task.host, stdout=task.host.name)
+
+
+async def an_async_failing_task(task: Task) -> Result:
+    await asyncio.sleep(0)
+    raise CustomException()
+
+
+def a_grouped_task(task: Task) -> None:
+    task.run(a_task_for_testing)
+    task.run(a_task_for_testing, name="again")
+
+
+async def an_async_grouped_task(task: Task) -> None:
+    await task.arun(an_async_task_for_testing)
+    await task.arun(an_async_task_for_testing, name="again")
+
+
+async def an_async_grouped_task_that_fails(task: Task) -> None:
+    await task.arun(an_async_failing_task)
+    await task.arun(an_async_task_for_testing, name="never_runs")
+
+
+def make_task(fn: Callable[..., Any], nornir: Nornir, **kwargs: Any) -> Task:
+    """Build a bare Task the way Nornir.run does, so start/astart can be driven directly."""
+    return Task(fn, nornir, global_dry_run=False, processors=Processors(), **kwargs)
+
+
+def a_host(nornir: Nornir) -> Host:
+    return nornir.inventory.hosts["dev1.group_1"]
 
 
 class TestIsAsyncTask:
@@ -236,3 +269,80 @@ class Test:
         assert not r["dev1.group_1"][0].exception
         assert r["dev1.group_1"][0].result == "I captured this succcessfully"
         assert r["dev1.group_1"][1].exception.__class__ is CustomException
+
+
+class TestAstart:
+    """astart must be indistinguishable from start apart from the await."""
+
+    @pytest.mark.asyncio
+    async def test_astart_matches_start(self, nornir: Nornir) -> None:
+        host = a_host(nornir)
+        sync = make_task(a_task_for_testing, nornir).start(host)
+        r = await make_task(an_async_task_for_testing, nornir).astart(host)
+
+        assert type(r) is type(sync) is MultiResult
+        assert len(r) == len(sync) == 1
+        assert r.failed == sync.failed is False
+        assert r[0].name == "an_async_task_for_testing"
+        assert sync[0].name == "a_task_for_testing"
+        assert r[0].severity_level == sync[0].severity_level == logging.INFO
+        assert r[0].stdout == sync[0].stdout == host.name
+
+    @pytest.mark.asyncio
+    async def test_astart_inherits_severity_level(self, nornir: Nornir) -> None:
+        host = a_host(nornir)
+        task = make_task(an_async_task_for_testing, nornir, severity_level=logging.WARN)
+        r = await task.astart(host)
+        assert r[0].severity_level == logging.WARN
+
+    @pytest.mark.asyncio
+    async def test_astart_failure_is_captured_not_propagated(self, nornir: Nornir) -> None:
+        host = a_host(nornir)
+        sync = make_task(a_task_for_testing, nornir, fail_on=[host.name]).start(host)
+        r = await make_task(an_async_failing_task, nornir).astart(host)
+
+        assert r.failed == sync.failed is True
+        assert r[0].exception.__class__ is sync[0].exception.__class__ is CustomException
+        assert r[0].severity_level == sync[0].severity_level == logging.ERROR
+
+
+class TestArun:
+    """arun must append subtasks and short-circuit exactly as run does."""
+
+    @pytest.mark.asyncio
+    async def test_arun_appends_like_run(self, nornir: Nornir) -> None:
+        host = a_host(nornir)
+        sync = make_task(a_grouped_task, nornir).start(host)
+        r = await make_task(an_async_grouped_task, nornir).astart(host)
+
+        assert len(r) == len(sync) == 3
+        # own result first, subtasks in call order
+        assert [sub.name for sub in r] == [
+            "an_async_grouped_task",
+            "an_async_task_for_testing",
+            "again",
+        ]
+        assert [sub.name for sub in sync] == [
+            "a_grouped_task",
+            "a_task_for_testing",
+            "again",
+        ]
+        assert r.failed == sync.failed is False
+
+    @pytest.mark.asyncio
+    async def test_arun_failing_subtask_short_circuits(self, nornir: Nornir) -> None:
+        host = a_host(nornir)
+        r = await make_task(an_async_grouped_task_that_fails, nornir).astart(host)
+
+        assert r.failed
+        # the second subtask never ran
+        assert len(r) == 2
+        assert r[0].exception.__class__ is NornirSubTaskError
+        assert r[1].exception.__class__ is CustomException
+
+    @pytest.mark.asyncio
+    async def test_arun_raises_nornir_subtask_error(self, nornir: Nornir) -> None:
+        parent = make_task(an_async_grouped_task, nornir)
+        parent.host = a_host(nornir)
+        with pytest.raises(NornirSubTaskError):
+            await parent.arun(an_async_failing_task)

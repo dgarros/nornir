@@ -1,8 +1,10 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from typing import List
 
+from nornir.core.exceptions import RunnerInEventLoopError
 from nornir.core.inventory import Host
-from nornir.core.task import AggregatedResult, Task
+from nornir.core.task import AggregatedResult, MultiResult, Task
 
 
 class SerialRunner:
@@ -42,4 +44,48 @@ class ThreadedRunner:
         for future in futures:
             worker_result = future.result()
             result[worker_result.host.name] = worker_result
+        return result
+
+
+class AsyncRunner:
+    """
+    AsyncRunner runs an ``async def`` task over each host using asyncio, with concurrency
+    bounded by a semaphore. No per-host OS thread is created.
+
+    Arguments:
+        num_workers: maximum number of hosts executing concurrently
+    """
+
+    def __init__(self, num_workers: int = 20) -> None:
+        self.num_workers = num_workers
+
+    def run(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass  # no loop in this thread, so we are free to own one
+        else:
+            # We drive our own loop and refuse to nest, patch or replace the caller's one
+            raise RunnerInEventLoopError(self)
+
+        return asyncio.run(self.arun(task, hosts))
+
+    async def arun(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        # Built here rather than in __init__ on purpose: a semaphore binds to the loop that
+        # is running when it is created, so one built in __init__ would be tied to a dead
+        # loop on the second run. Building it per run also keeps the runner reusable.
+        sem = asyncio.Semaphore(self.num_workers)
+
+        async def run_host(host: Host) -> MultiResult:
+            async with sem:
+                return await task.copy().astart(host)
+
+        # No return_exceptions: astart already turns per-host failures into failed Results, and
+        # letting gather propagate keeps cancellation flowing down to the in-flight hosts.
+        host_results = await asyncio.gather(*(run_host(host) for host in hosts))
+
+        result = AggregatedResult(task.name)
+        # gather preserves input order, so hosts and results line up positionally
+        for host, host_result in zip(hosts, host_results, strict=True):
+            result[host.name] = host_result
         return result

@@ -1,14 +1,20 @@
+import asyncio
 from typing import Any, Dict, List
 
 from nornir.core import Nornir
 from nornir.core.inventory import Host
 from nornir.core.task import AggregatedResult, MultiResult, Result, Task
-from nornir.plugins.runners import ThreadedRunner
+from nornir.plugins.runners import AsyncRunner, ThreadedRunner
 
 
 def mock_task(task: Task) -> Result:
     if task.host.name == "dev3.group_2":
         raise Exception("failed!!!")
+    return Result(host=task.host, result=True)
+
+
+async def mock_async_task(task: Task) -> Result:
+    await asyncio.sleep(0)
     return Result(host=task.host, result=True)
 
 
@@ -106,6 +112,17 @@ class Test:
             .with_processors([p])
             .with_runner(ThreadedRunner(num_workers=1))
             .run(task=mock_task)
+        )
+        assert p.calls == EXPECTED_HOOK_ORDER
+
+    def test_hook_ordering_async(self, nornir: Nornir) -> None:
+        """The async path must dispatch the very same hook sequence, in the same order."""
+        p = RecordingProcessor()
+        (
+            nornir.filter(name="dev1.group_1")
+            .with_processors([p])
+            .with_runner(AsyncRunner(num_workers=1))
+            .run(task=mock_async_task)
         )
         assert p.calls == EXPECTED_HOOK_ORDER
 
