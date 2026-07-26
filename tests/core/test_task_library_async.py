@@ -14,19 +14,23 @@ stay plain ``def`` tests.
 import asyncio
 import gc
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 
 import pytest
 
 from nornir.core import Nornir
+from nornir.core.configuration import Config
 from nornir.core.exceptions import (
     AsyncTaskOnSyncRunnerError,
     ConnectionLoopMismatchError,
     ConnectionNotAsync,
+    CoverageGap,
     ImplementationColourMismatch,
     NoImplementationRegistered,
     RunnerNotAsyncError,
     SyncTaskOnAsyncRunnerError,
+    TaskCoverageError,
+    TaskLibraryError,
 )
 from nornir.core.inventory import Defaults, Groups, Host, Hosts, Inventory
 from nornir.core.plugins.connections import ConnectionPluginRegister
@@ -42,7 +46,9 @@ from tests.core.test_task_library import (
     UNCOVERED,
     GetConfigInput,
     GetConfigOutput,
+    RecordingProcessor,
     async_get_config,
+    only_covered,
     register_all,
     sync_eos_get_config,
     sync_get_config,
@@ -231,14 +237,24 @@ class TestArunTask:
             await nr.arun_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing=value)
 
     @pytest.mark.asyncio
-    async def test_fail_run_is_gated_rather_than_silently_permissive(self, nr: Nornir) -> None:
-        """The async path holds the same seam the sync one does: T030 owns the preflight pass."""
-        register_all(async_ios_get_config)
+    async def test_an_unrecognised_on_missing_runs_nothing_at_all(self, nr: Nornir) -> None:
+        """FR-024's substance on the async path: it raises *before* the change goes out."""
+        called: List[str] = []
 
-        with pytest.raises(NotImplementedError):
+        @implements(GET_CONFIG, platform="ios", connection="dummy")
+        async def counting_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            await asyncio.sleep(0)
+            called.append(task.host.name)  # pragma: no cover - must never be reached
+            return GetConfigOutput(config="")
+
+        register_all(counting_get_config)
+
+        with pytest.raises(ValueError, match=r"skip.*fail_run"):
             await nr.arun_task(
-                GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+                GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail-run"
             )
+
+        assert called == []
 
 
 class TestTheLoopStaysTheCallersOwn:
@@ -389,11 +405,273 @@ class TestTheRunnersColourGuardNeverFiresOnNornirsOwnWrapper:
         self, nr: Nornir
     ) -> None:
         """
-        The one case where the guard *should* fire (FR-006): colour comes from the entry point,
-        so ``run_task`` builds a sync wrapper whatever the runner is, and an async runner is right
-        to refuse it. Sync test — ``AsyncRunner.run`` owns a loop and refuses to nest in one.
+        T051 / SC-012. The one case where the guard *should* fire (FR-006): colour comes from the
+        entry point, so ``run_task`` builds a sync wrapper whatever the runner is, and an async
+        runner is right to refuse it. Sync test — ``AsyncRunner.run`` owns a loop and refuses to
+        nest in one.
+
+        The default message for this guard names the sync callable and says to rewrite it with
+        ``async def``. On this path that callable is nornir's own private wrapper, so the message
+        must instead name what *this* caller can do: use the other entry point.
         """
         register_all(async_ios_get_config)
 
-        with pytest.raises(SyncTaskOnAsyncRunnerError, match="AsyncRunner"):
+        with pytest.raises(SyncTaskOnAsyncRunnerError, match="AsyncRunner") as e:
             nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        message = str(e.value)
+        assert "await nr.arun_task('get_config', ...)" in message
+        # The whole point: the caller has never heard of nornir's private wrapper and cannot act
+        # on advice to redefine it.
+        assert "_library_task" not in message
+        # The original is kept as the cause, so the wrapper's own frame is not lost from the
+        # traceback.
+        assert isinstance(e.value.__cause__, SyncTaskOnAsyncRunnerError)
+        assert "_library_task" in str(e.value.__cause__)
+
+    def test_the_plain_run_path_keeps_its_own_message(self, nr: Nornir) -> None:
+        """
+        The re-raise is scoped to ``run_task``. A user who wrote a sync task and handed it to
+        ``nr.run()`` on an async runner *should* still be told to define it with ``async def`` —
+        ``arun_task`` would mean nothing to them.
+        """
+
+        def a_task_of_my_own(task: Task) -> str:
+            return task.host.name  # pragma: no cover - must never be reached
+
+        with pytest.raises(SyncTaskOnAsyncRunnerError) as e:
+            nr.run(a_task_of_my_own)
+
+        message = str(e.value)
+        assert "a_task_of_my_own" in message
+        assert "'async def'" in message
+        assert "arun_task" not in message
+
+
+# ------------------------------------------------------------------------------------------------
+# US3 — the same gate, on the async entry point
+# ------------------------------------------------------------------------------------------------
+
+
+class AsyncSpyConnectionPlugin:
+    """
+    The async twin of ``test_task_library.SpyConnectionPlugin``: records every ``aopen`` so "no
+    device was contacted" is assertable on this path too.
+    """
+
+    opened: ClassVar[List[Optional[str]]] = []
+    connection: Any = None
+
+    async def aopen(
+        self,
+        hostname: Optional[str],
+        username: Optional[str],
+        password: Optional[str],
+        port: Optional[int],
+        platform: Optional[str],
+        extras: Optional[Dict[str, Any]] = None,
+        configuration: Optional[Config] = None,
+    ) -> None:
+        await asyncio.sleep(0)
+        AsyncSpyConnectionPlugin.opened.append(platform)
+        self.connection = True
+
+    async def aclose(self) -> None:
+        await asyncio.sleep(0)
+
+
+async def _aopen_a_connection_and_report(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    await task.host.aget_connection("spy", task.nornir.config)
+    return GetConfigOutput(config=task.host.name)
+
+
+@implements(GET_CONFIG, platform="ios", connection="spy")
+async def aspy_ios_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return await _aopen_a_connection_and_report(task, params)
+
+
+@implements(GET_CONFIG, platform="eos", connection="spy")
+async def aspy_eos_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return await _aopen_a_connection_and_report(task, params)
+
+
+class TestPreflightOnTheAsyncEntryPoint:
+    """T030 / T031 / US3 acceptance 1-5 on ``arun_task``."""
+
+    def setup_method(self) -> None:
+        AsyncSpyConnectionPlugin.opened.clear()
+        ConnectionPluginRegister.deregister_all()
+        ConnectionPluginRegister.register("spy", AsyncSpyConnectionPlugin)
+
+    def teardown_method(self) -> None:
+        ConnectionPluginRegister.deregister_all()
+        ConnectionPluginRegister.auto_register()
+        AsyncSpyConnectionPlugin.opened.clear()
+
+    @pytest.mark.asyncio
+    async def test_one_uncovered_host_aborts_the_run_and_contacts_no_device(
+        self, nr: Nornir
+    ) -> None:
+        register_all(aspy_ios_get_config, aspy_eos_get_config)
+
+        with pytest.raises(TaskCoverageError) as e:
+            await nr.arun_task(
+                GET_CONFIG, GetConfigInput(), connection="spy", on_missing="fail_run"
+            )
+
+        assert set(e.value.uncovered) == {UNCOVERED}
+        assert AsyncSpyConnectionPlugin.opened == []
+
+    @pytest.mark.asyncio
+    async def test_the_spy_does_see_a_device_being_contacted_without_the_gate(
+        self, nr: Nornir
+    ) -> None:
+        """The control: an empty spy would otherwise prove nothing about the gate."""
+        register_all(aspy_ios_get_config, aspy_eos_get_config)
+
+        results = await nr.arun_task(GET_CONFIG, GetConfigInput(), connection="spy")
+
+        assert sorted(AsyncSpyConnectionPlugin.opened, key=str) == ["eos", "ios"]
+        # US3 acceptance 4: "skip" did not abort.
+        assert set(results) == set(MIXED_FLEET)
+        assert set(results.failed_hosts) == {UNCOVERED}
+
+    @pytest.mark.asyncio
+    async def test_every_uncovered_host_is_named_with_the_right_kind(self, nr: Nornir) -> None:
+        """
+        US3 acceptance 2 / FR-018. Note the colours are the mirror image of the sync case: here it
+        is the *sync*-only host that is the wrong colour, resolved through the same helpers.
+        """
+        register_all(async_ios_get_config, sync_eos_get_config)
+
+        with pytest.raises(TaskCoverageError) as e:
+            await nr.arun_task(
+                GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+            )
+
+        assert e.value.uncovered == {
+            "rtr-eos-1": CoverageGap(
+                host="rtr-eos-1",
+                platform="eos",
+                connection="dummy",
+                kind="wrong_colour",
+                available_colour="sync",
+            ),
+            UNCOVERED: CoverageGap(
+                host=UNCOVERED,
+                platform="junos",
+                connection="dummy",
+                kind="not_registered",
+                available_colour=None,
+            ),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_host_with_no_connection_at_all_is_its_own_kind(self, nr: Nornir) -> None:
+        register_all(async_ios_get_config)
+
+        with pytest.raises(TaskCoverageError) as e:
+            await nr.arun_task(GET_CONFIG, GetConfigInput(), on_missing="fail_run")
+
+        assert set(e.value.uncovered) == set(MIXED_FLEET)
+        assert {gap.kind for gap in e.value.uncovered.values()} == {"no_connection"}
+
+    @pytest.mark.asyncio
+    async def test_full_coverage_proceeds_exactly_as_it_would_without_the_gate(
+        self, nr: Nornir
+    ) -> None:
+        """US3 acceptance 3."""
+        register_all(async_ios_get_config, async_get_config)
+        covered = nr.filter(filter_func=only_covered)
+
+        gated = await covered.arun_task(
+            GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+        )
+        ungated = await covered.arun_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        assert not gated.failed
+        assert set(gated) == set(COVERED)
+        assert {name: r[0].result for name, r in gated.items()} == {
+            name: r[0].result for name, r in ungated.items()
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_coverage_failure_emits_no_processor_hooks(self, nr: Nornir) -> None:
+        register_all(async_ios_get_config)
+        recorder = RecordingProcessor()
+
+        with pytest.raises(TaskCoverageError):
+            await nr.with_processors([recorder]).arun_task(
+                GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+            )
+
+        assert recorder.events == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", ["fail-run", "FAIL_RUN", "", "skipp"])
+    async def test_a_misspelled_gate_raises_instead_of_running_the_change(
+        self, nr: Nornir, value: str
+    ) -> None:
+        """US3 acceptance 5, asserted against the spy rather than against the raise alone."""
+        register_all(aspy_ios_get_config, aspy_eos_get_config)
+
+        with pytest.raises(ValueError, match=r"skip.*fail_run"):
+            await nr.arun_task(GET_CONFIG, GetConfigInput(), connection="spy", on_missing=value)
+
+        assert AsyncSpyConnectionPlugin.opened == []
+
+    @pytest.mark.asyncio
+    async def test_a_sync_only_runner_is_rejected_before_the_gate_is_even_reached(
+        self, nr: Nornir
+    ) -> None:
+        """
+        Ordering: the runner check comes first, so a coverage-clean fleet on a sync runner still
+        gets the message about the runner rather than one about coverage.
+        """
+        register_all(aspy_ios_get_config, aspy_eos_get_config)
+
+        with pytest.raises(RunnerNotAsyncError):
+            await nr.with_runner(ThreadedRunner()).arun_task(
+                GET_CONFIG, GetConfigInput(), connection="spy", on_missing="fail_run"
+            )
+
+
+class TestPreflightAndDispatchCannotDisagreeOnTheAsyncPath:
+    """T032 / critique E4, on ``arun_task``."""
+
+    @pytest.mark.asyncio
+    async def test_preflight_reports_exactly_the_hosts_that_fail_under_skip(
+        self, nr: Nornir
+    ) -> None:
+        register_all(async_ios_get_config, sync_eos_get_config)
+
+        # Gated first: a "skip" run records its failures in nr.data.failed_hosts, which would then
+        # shrink the second run's host selection — and the preflight walks that same selection.
+        with pytest.raises(TaskCoverageError) as e:
+            await nr.arun_task(
+                GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+            )
+        skipped = await nr.arun_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        failed_on_coverage = {
+            name for name, r in skipped.items() if isinstance(r[0].exception, TaskLibraryError)
+        }
+        assert set(e.value.uncovered) == failed_on_coverage
+        # Guards the assertion above against passing because both sides are empty.
+        assert failed_on_coverage == {"rtr-eos-1", UNCOVERED}
+        assert not skipped["rtr-ios-1"].failed
+
+    @pytest.mark.asyncio
+    async def test_a_host_that_passes_preflight_never_fails_on_coverage_during_the_run(
+        self, nr: Nornir
+    ) -> None:
+        register_all(async_ios_get_config, async_get_config)
+        covered = nr.filter(filter_func=only_covered)
+
+        results = await covered.arun_task(
+            GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+        )
+
+        assert not results.failed
+        assert all(r[0].exception is None for r in results.values())
+        assert set(results) == set(COVERED)

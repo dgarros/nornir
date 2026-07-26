@@ -185,9 +185,26 @@ class RunnerInEventLoopError(NornirAsyncError):
 class SyncTaskOnAsyncRunnerError(NornirAsyncError):
     """
     Raised when a regular ``def`` task is submitted to an async runner.
+
+    ``library_task`` switches the message to the form a :meth:`nornir.core.Nornir.run_task` caller
+    can act on. The callable that trips the guard on that path is nornir's own private wrapper, so
+    the default message would name a function the caller has never heard of and tell them to
+    rewrite it — un-followable advice for someone whose actual mistake was the entry point
+    (SC-012). ``task`` and ``runner`` still describe what happened; only the wording changes.
     """
 
-    def __init__(self, task: Callable[..., Any], runner: Any) -> None:
+    def __init__(
+        self, task: Callable[..., Any], runner: Any, *, library_task: Optional[str] = None
+    ) -> None:
+        if library_task is not None:
+            super().__init__(
+                f"Task {library_task!r} was dispatched by nr.run_task(), which always builds a "
+                f"synchronous per-host task, but {type(runner).__name__} only runs 'async def' "
+                f"tasks. Use 'await nr.arun_task({library_task!r}, ...)' from inside a running "
+                f"event loop, or run it with a synchronous runner such as ThreadedRunner."
+            )
+            return
+
         task_name = getattr(task, "__name__", repr(task))
         super().__init__(
             f"Task '{task_name}' is a regular function but {type(runner).__name__} only runs "

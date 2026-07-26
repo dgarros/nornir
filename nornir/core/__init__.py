@@ -4,11 +4,14 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Type, Union, 
 
 from nornir.core.configuration import Config
 from nornir.core.exceptions import (
+    CoverageGap,
     ImplementationColourMismatch,
     NoConnectionForHost,
     NoImplementationRegistered,
     PluginNotRegistered,
     RunnerNotAsyncError,
+    SyncTaskOnAsyncRunnerError,
+    TaskCoverageError,
     TaskOutputValidationError,
     _colour,
 )
@@ -187,6 +190,50 @@ def _validate_on_missing(value: str) -> None:
             f"on_missing={value!r} is not recognised. Use 'skip' to let each uncovered host fail "
             f"individually, or 'fail_run' to abort the run before any device is contacted."
         )
+
+
+def _preflight(
+    hosts: List[Host], name: str, connection: Optional[str], *, is_async: bool
+) -> None:
+    """
+    Check that every selected host has a usable implementation, and abort the whole run if any
+    does not (FR-012, FR-018).
+
+    Walks the hosts through the **same** ``_resolve_*`` helpers dispatch uses, catching instead of
+    letting them propagate, so a coverage report can never disagree with what the run would
+    actually do. Called before any ``Task`` exists, so a gap means nothing was dispatched, no
+    ``task_started`` hook fired and no device was contacted.
+
+    Every host is walked before raising: a caller gating a change wants the whole list of gaps, not
+    the first one.
+    """
+    uncovered: Dict[str, CoverageGap] = {}
+    for host in hosts:
+        resolved: Optional[str] = None
+        try:
+            resolved = _resolve_connection(host, connection)
+            _resolve_implementation(host, name, resolved, is_async=is_async)
+        except NoConnectionForHost:
+            # No connection was resolved, so the gap reports None for it rather than guessing.
+            uncovered[host.name] = CoverageGap(
+                host=host.name, platform=host.platform, connection=None, kind="no_connection"
+            )
+        except ImplementationColourMismatch as e:
+            uncovered[host.name] = CoverageGap(
+                host=host.name,
+                platform=host.platform,
+                connection=resolved,
+                kind="wrong_colour",
+                # Set for this kind only: for the other two there is no other colour to name.
+                available_colour=e.available_colour,
+            )
+        except NoImplementationRegistered:
+            uncovered[host.name] = CoverageGap(
+                host=host.name, platform=host.platform, connection=resolved, kind="not_registered"
+            )
+
+    if uncovered:
+        raise TaskCoverageError(uncovered)
 
 
 def _validate_params(definition: "TaskDefinition[InputT, Any]", params: InputT) -> None:
@@ -388,6 +435,11 @@ class Nornir:
             :obj:`nornir.core.exceptions.PluginNotRegistered`: the task name is not registered
             :obj:`TypeError`: ``params`` is not an instance of the task's ``input_model``
             :obj:`ValueError`: ``on_missing`` is not one of ``"skip"`` / ``"fail_run"``
+            :obj:`nornir.core.exceptions.TaskCoverageError`: ``on_missing="fail_run"`` and one or
+              more selected hosts are uncovered. Raised before any device is contacted, carrying a
+              :obj:`nornir.core.exceptions.CoverageGap` per uncovered host
+            :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError`: an async runner is configured,
+              so this is the wrong entry point — the message says to await :meth:`arun_task`
             :obj:`nornir.core.exceptions.NornirExecutionError`: as :meth:`run` does, when
               raise_on_error applies
 
@@ -395,22 +447,9 @@ class Nornir:
             :obj:`nornir.core.task.AggregatedResult`: results of each execution, each
               ``Result.result`` an instance of the task's ``output_model`` unless that host failed
         """
-        # Everything in this block happens before a Task exists, so a bad call never emits a
-        # task_started hook it will not follow with task_completed, and never contacts a device
-        # (FR-007, FR-020, FR-024).
-        definition = _resolve_definition(task)
-        _validate_on_missing(on_missing)
-        _validate_params(definition, params)
-        if on_missing == "fail_run":
-            # The preflight coverage pass is T030 (US3). Raising keeps the gate *closed*: letting
-            # "fail_run" fall through to "skip" behaviour would run a change-bearing task
-            # unguarded, which is precisely the fail-open mode the design forbids. T030 replaces
-            # this raise with the preflight call.
-            raise NotImplementedError(
-                "on_missing='fail_run' is not implemented yet, and this run was not started "
-                "rather than being run unguarded. Use on_missing='skip' and inspect "
-                "result.failed_hosts instead."
-            )
+        definition = self._prepare_task_run(
+            task, params, connection, on_missing, on_good, on_failed, is_async=False
+        )
 
         wrapper_task, run_on = self._prepare_run(
             _library_task,
@@ -421,7 +460,17 @@ class Nornir:
             connection=connection,
             params=params,
         )
-        result = self.runner.run(wrapper_task, run_on)
+        try:
+            result = self.runner.run(wrapper_task, run_on)
+        except SyncTaskOnAsyncRunnerError as e:
+            # The guard fired on `_library_task`, which is nornir's, not the caller's: its default
+            # message would name a private wrapper and tell them to rewrite it. Re-raised — same
+            # class, so `except SyncTaskOnAsyncRunnerError` still catches it — naming the action
+            # this caller can actually take (SC-012). Only this path is rewritten; nr.run() with a
+            # genuinely-async user task keeps the message that is already right for it.
+            raise SyncTaskOnAsyncRunnerError(
+                _library_task, self.runner, library_task=definition.name
+            ) from e
         return self._finalize_run(wrapper_task, result, raise_on_error)
 
     async def arun_task(
@@ -463,21 +512,11 @@ class Nornir:
             raise RunnerNotAsyncError(self.runner)
         runner = cast("AsyncRunnerPlugin", self.runner)
 
-        # The same ordered checks run_task makes, for the same reason: everything here happens
-        # before a Task exists, so a bad call never emits a task_started hook it will not follow
-        # with task_completed, and never contacts a device (FR-007, FR-020, FR-024).
-        definition = _resolve_definition(task)
-        _validate_on_missing(on_missing)
-        _validate_params(definition, params)
-        if on_missing == "fail_run":
-            # As in run_task: the preflight coverage pass is T030 (US3), and until it lands the
-            # gate stays *closed*. Accepting "fail_run" and then running unguarded is the one
-            # fail-open mode this feature must not have.
-            raise NotImplementedError(
-                "on_missing='fail_run' is not implemented yet, and this run was not started "
-                "rather than being run unguarded. Use on_missing='skip' and inspect "
-                "result.failed_hosts instead."
-            )
+        # Literally the same ordered checks run_task makes — one helper, so the two entry points
+        # cannot drift — asking for the async colour instead.
+        definition = self._prepare_task_run(
+            task, params, connection, on_missing, on_good, on_failed, is_async=True
+        )
 
         # Named after the contract, not after the private wrapper, so the two entry points produce
         # identically-named AggregatedResults for the same task (SC-002).
@@ -492,6 +531,57 @@ class Nornir:
         )
         result = await runner.arun(wrapper_task, run_on)
         return self._finalize_run(wrapper_task, result, raise_on_error)
+
+    def _select_hosts(self, on_good: bool, on_failed: bool) -> List[Host]:
+        """
+        The hosts a run covers, in inventory order.
+
+        Split out of :meth:`_prepare_run` so the ``on_missing="fail_run"`` preflight can walk
+        exactly the hosts that would run — it has to answer that question *before* a ``Task``
+        exists, and so before :meth:`_prepare_run` may be called.
+        """
+        run_on = []
+        if on_good:
+            for hostname, host in self.inventory.hosts.items():
+                if hostname not in self.data.failed_hosts:
+                    run_on.append(host)
+        if on_failed:
+            for hostname, host in self.inventory.hosts.items():
+                if hostname in self.data.failed_hosts:
+                    run_on.append(host)
+        return run_on
+
+    def _prepare_task_run(
+        self,
+        task: Union[str, "TaskDefinition[InputT, OutputT]"],
+        params: InputT,
+        connection: Optional[str],
+        on_missing: str,
+        on_good: bool,
+        on_failed: bool,
+        *,
+        is_async: bool,
+    ) -> "TaskDefinition[InputT, OutputT]":
+        """
+        Everything :meth:`run_task` and :meth:`arun_task` do before :meth:`_prepare_run`, in the
+        order both need it, returning the resolved contract.
+
+        One helper rather than the same four checks written twice, so the two entry points cannot
+        drift apart. Every check here happens before a ``Task`` exists, so a bad call never emits a
+        ``task_started`` hook it will not follow with ``task_completed``, and never contacts a
+        device (FR-007, FR-012, FR-020, FR-024).
+        """
+        definition = _resolve_definition(task)
+        _validate_on_missing(on_missing)
+        _validate_params(definition, params)
+        if on_missing == "fail_run":
+            _preflight(
+                self._select_hosts(on_good, on_failed),
+                definition.name,
+                connection,
+                is_async=is_async,
+            )
+        return definition
 
     def _prepare_run(
         self,
@@ -512,15 +602,7 @@ class Nornir:
         )
         self.processors.task_started(run_task)
 
-        run_on = []
-        if on_good:
-            for hostname, host in self.inventory.hosts.items():
-                if hostname not in self.data.failed_hosts:
-                    run_on.append(host)
-        if on_failed:
-            for hostname, host in self.inventory.hosts.items():
-                if hostname in self.data.failed_hosts:
-                    run_on.append(host)
+        run_on = self._select_hosts(on_good, on_failed)
 
         num_hosts = len(run_on)
         if num_hosts:

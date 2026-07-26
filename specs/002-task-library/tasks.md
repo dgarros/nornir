@@ -208,7 +208,7 @@ second.
 **Independent test**: run with preflight over a fleet with one uncovered host; assert the raise, the
 per-host reasons, and that no device was contacted.
 
-- [ ] **T051** [US3] **Added during implementation (chunk 4 finding).** `run_task` under `AsyncRunner`
+- [X] **T051** [US3] **Added during implementation (chunk 4 finding).** `run_task` under `AsyncRunner`
   correctly raises `SyncTaskOnAsyncRunnerError` per FR-006, but the message is un-followable: it names
   Nornir's *private* wrapper and instructs the user to "Define `_library_task` with `async def`". A
   `run_task` caller must instead be told to `await nr.arun_task(...)`. Catch it at the `run_task` boundary
@@ -216,27 +216,27 @@ per-host reasons, and that no device was contacted.
   path's message untouched. SC-012 requires every error path be actionable without reading Nornir's
   source, and this one is not. Add a test asserting the message names `arun_task` and does **not** name
   `_library_task`.
-- [ ] **T052** [US3] **Added during implementation (chunk 4 finding).** Consolidate the pre-dispatch checks
+- [X] **T052** [US3] **Added during implementation (chunk 4 finding).** Consolidate the pre-dispatch checks
   now duplicated between `run_task` and `arun_task` (definition resolution, `on_missing` validation,
   `params` type check, and the `fail_run` gate) into one shared private helper, so the two entry points
   cannot drift. Chunk 4 deliberately left the duplication rather than refactor a just-landed method.
-- [ ] **T029** [US3] Add `_validate_on_missing(value)` raising `ValueError` naming the accepted values
+- [X] **T029** [US3] Add `_validate_on_missing(value)` raising `ValueError` naming the accepted values
   (`"skip"`, `"fail_run"`). **Must not fall through to the permissive default**: this parameter gates
   change-bearing runs, so a typo that silently disabled the gate is the one failure mode in this feature
   that fails *open*. Called first in both entry points (already wired by T018/T022).
   *Ref: FR-024, critique E3.*
-- [ ] **T030** [US3] Add `_preflight(hosts, name, connection, is_async)`: walk the selected hosts calling
+- [X] **T030** [US3] Add `_preflight(hosts, name, connection, is_async)`: walk the selected hosts calling
   the **same** `_resolve_*` helpers as dispatch, catching instead of propagating, and building
   `Dict[str, CoverageGap]` with `kind` in `not_registered` / `wrong_colour` / `no_connection` and
   `available_colour` set only for `wrong_colour`. Raise `TaskCoverageError` carrying the map if non-empty.
   Runs **after** input validation and **before** `_prepare_run`, so nothing is dispatched and no
   `task_started` hook fires. *Ref: FR-012, FR-018, data-model §6.*
-- [ ] **T031** [P] [US3] Tests: one uncovered host under `fail_run` raises and **no device is contacted**
+- [X] **T031** [P] [US3] Tests: one uncovered host under `fail_run` raises and **no device is contacted**
   (assert with a connection-opening spy); `e.uncovered` names every uncovered host with the right `kind`;
   full coverage proceeds identically to `skip`; `skip` does not abort; a misspelled `on_missing` such as
   `"fail-run"` raises `ValueError` **rather than running the change unguarded**.
   *Ref: US3 acceptance 1–5, SC-006.*
-- [ ] **T032** [P] [US3] Test that preflight and dispatch cannot disagree: a host that passes preflight
+- [X] **T032** [P] [US3] Test that preflight and dispatch cannot disagree: a host that passes preflight
   never subsequently fails with a coverage error during the run. Guards the shared-resolution invariant.
   *Ref: critique E4.*
 

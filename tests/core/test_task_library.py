@@ -18,26 +18,31 @@ import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Tuple, cast
+from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple, cast
 
 import pytest
 
 from nornir import InitNornir
 from nornir.core import Nornir
+from nornir.core.configuration import Config
 from nornir.core.exceptions import (
+    CoverageGap,
     ImplementationColourMismatch,
     NoConnectionForHost,
     NoImplementationRegistered,
     NornirExecutionError,
     PluginAlreadyRegistered,
     PluginNotRegistered,
+    TaskCoverageError,
+    TaskLibraryError,
     TaskOutputValidationError,
 )
 from nornir.core.inventory import Defaults, Groups, Host, Hosts, Inventory
+from nornir.core.plugins.connections import ConnectionPluginRegister
 from nornir.core.plugins.runners import RunnersPluginRegister
 from nornir.core.plugins.tasks import TASKS_PLUGIN_PATH, TaskPluginRegister, TaskRegister
 from nornir.core.state import GlobalState
-from nornir.core.task import AggregatedResult, Task
+from nornir.core.task import AggregatedResult, MultiResult, Task
 from nornir.core.tasks import TaskDefinition, implements
 from nornir.plugins.runners import ThreadedRunner
 
@@ -459,16 +464,24 @@ class TestRunTask:
         with pytest.raises(ValueError, match=r"skip.*fail_run"):
             nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing=value)
 
-    def test_fail_run_is_gated_rather_than_silently_permissive(self, nr: Nornir) -> None:
+    def test_an_unrecognised_on_missing_runs_nothing_at_all(self, nr: Nornir) -> None:
         """
-        The ``fail_run`` preflight pass is T030. Until it lands the gate is closed, not open:
-        accepting the value and then not gating the run is the one fail-open mode this feature
-        must not have.
+        The half of FR-024 that matters: not merely that it raises, but that the change did not
+        run. A typo on a safety gate that raised *after* dispatching would fail open.
         """
-        register_all(sync_get_config)
+        called: List[str] = []
 
-        with pytest.raises(NotImplementedError):
-            nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run")
+        @implements(GET_CONFIG, platform="ios", connection="dummy")
+        def counting_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            called.append(task.host.name)  # pragma: no cover - must never be reached
+            return GetConfigOutput(config="")
+
+        register_all(counting_get_config)
+
+        with pytest.raises(ValueError, match=r"skip.*fail_run"):
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail-run")
+
+        assert called == []
 
     def test_the_resolved_implementation_is_logged(
         self, nr: Nornir, caplog: pytest.LogCaptureFixture
@@ -543,3 +556,249 @@ class TestInputFieldNamesDoNotCollide:
         # run resolved over "dummy", took its label from the keyword, and was not gated.
         assert payload.echoed == "acl-42/napalm/fail_run"
         assert results.name == "a label of its own"
+
+
+# ------------------------------------------------------------------------------------------------
+# US3 — on_missing="fail_run": abort a change-bearing run up front
+# ------------------------------------------------------------------------------------------------
+
+
+class SpyConnectionPlugin:
+    """
+    A connection plugin that records every ``open``, so "no device was contacted" is an assertion
+    rather than a hope. Class-level record because the plugin register stores the *class* and
+    instantiates one per host connection.
+    """
+
+    opened: ClassVar[List[Optional[str]]] = []
+    connection: Any = None
+
+    def open(
+        self,
+        hostname: Optional[str],
+        username: Optional[str],
+        password: Optional[str],
+        port: Optional[int],
+        platform: Optional[str],
+        extras: Optional[Dict[str, Any]] = None,
+        configuration: Optional[Config] = None,
+    ) -> None:
+        # The platform, not the hostname: these fixture hosts carry a name and a platform only.
+        SpyConnectionPlugin.opened.append(platform)
+        self.connection = True
+
+    def close(self) -> None:
+        pass
+
+
+def _open_a_connection_and_report(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    """The body both spy implementations share — one per platform, because ``@implements``
+    registers per ``(platform, connection)`` and decorating one callable twice would overwrite
+    its identity."""
+    task.host.get_connection("spy", task.nornir.config)
+    return GetConfigOutput(config=task.host.name)
+
+
+@implements(GET_CONFIG, platform="ios", connection="spy")
+def spy_ios_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return _open_a_connection_and_report(task, params)
+
+
+@implements(GET_CONFIG, platform="eos", connection="spy")
+def spy_eos_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return _open_a_connection_and_report(task, params)
+
+
+class RecordingProcessor:
+    """Records which hooks fired, so "no ``task_started`` without a ``task_completed``" is
+    assertable. Implements the whole :obj:`nornir.core.processor.Processor` protocol because
+    ``Processors`` calls every method."""
+
+    def __init__(self) -> None:
+        self.events: List[str] = []
+
+    def task_started(self, task: Task) -> None:
+        self.events.append("task_started")
+
+    def task_completed(self, task: Task, result: AggregatedResult) -> None:
+        self.events.append("task_completed")
+
+    def task_instance_started(self, task: Task, host: Host) -> None:
+        self.events.append("task_instance_started")
+
+    def task_instance_completed(self, task: Task, host: Host, result: MultiResult) -> None:
+        self.events.append("task_instance_completed")
+
+    def subtask_instance_started(self, task: Task, host: Host) -> None:
+        self.events.append("subtask_instance_started")
+
+    def subtask_instance_completed(self, task: Task, host: Host, result: MultiResult) -> None:
+        self.events.append("subtask_instance_completed")
+
+
+def only_covered(host: Host, **kwargs: Any) -> bool:
+    return host.name in COVERED
+
+
+class TestPreflight:
+    """T030 / T031 / US3 acceptance 1-5 / FR-012 / FR-018 / SC-006."""
+
+    def setup_method(self) -> None:
+        SpyConnectionPlugin.opened.clear()
+        ConnectionPluginRegister.deregister_all()
+        ConnectionPluginRegister.register("spy", SpyConnectionPlugin)
+
+    def teardown_method(self) -> None:
+        ConnectionPluginRegister.deregister_all()
+        ConnectionPluginRegister.auto_register()
+        SpyConnectionPlugin.opened.clear()
+
+    def test_one_uncovered_host_aborts_the_run_and_contacts_no_device(self, nr: Nornir) -> None:
+        """US3 acceptance 1. ``rtr-junos-1`` has nothing registered over ``spy``."""
+        register_all(spy_ios_get_config, spy_eos_get_config)
+
+        with pytest.raises(TaskCoverageError) as e:
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="spy", on_missing="fail_run")
+
+        assert set(e.value.uncovered) == {UNCOVERED}
+        # The substance of FR-012: not one connection was opened, not even for the two hosts that
+        # *were* covered.
+        assert SpyConnectionPlugin.opened == []
+
+    def test_the_spy_does_see_a_device_being_contacted_without_the_gate(self, nr: Nornir) -> None:
+        """
+        The control for the test above. Without it, an assertion on an empty spy would pass just as
+        well if the spy were wired up wrong and never recorded anything at all.
+        """
+        register_all(spy_ios_get_config, spy_eos_get_config)
+
+        results = nr.run_task(GET_CONFIG, GetConfigInput(), connection="spy")
+
+        assert sorted(SpyConnectionPlugin.opened, key=str) == ["eos", "ios"]
+        # US3 acceptance 4: "skip" did not abort — the uncovered host simply failed on its own.
+        assert set(results) == set(MIXED_FLEET)
+        assert set(results.failed_hosts) == {UNCOVERED}
+
+    def test_every_uncovered_host_is_named_with_the_right_kind(self, nr: Nornir) -> None:
+        """US3 acceptance 2 / FR-018: per host, *which* gap kind — and the available colour only
+        where there is another colour to name."""
+        register_all(sync_get_config, async_get_config)  # ios sync; eos async-only; junos nothing
+
+        with pytest.raises(TaskCoverageError) as e:
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run")
+
+        assert e.value.uncovered == {
+            "rtr-eos-1": CoverageGap(
+                host="rtr-eos-1",
+                platform="eos",
+                connection="dummy",
+                kind="wrong_colour",
+                available_colour="async",
+            ),
+            UNCOVERED: CoverageGap(
+                host=UNCOVERED,
+                platform="junos",
+                connection="dummy",
+                kind="not_registered",
+                available_colour=None,
+            ),
+        }
+        message = str(e.value)
+        assert "2 host(s)" in message
+        assert "rtr-eos-1 (wrong_colour: only async is registered)" in message
+        assert f"{UNCOVERED} (not_registered)" in message
+        assert "on_missing='skip'" in message
+
+    def test_a_host_with_no_connection_at_all_is_its_own_kind(self, nr: Nornir) -> None:
+        register_all(sync_get_config)
+
+        # No run-level connection, and no host carries a preferred_connection until Phase 6.
+        with pytest.raises(TaskCoverageError) as e:
+            nr.run_task(GET_CONFIG, GetConfigInput(), on_missing="fail_run")
+
+        assert set(e.value.uncovered) == set(MIXED_FLEET)
+        assert {gap.kind for gap in e.value.uncovered.values()} == {"no_connection"}
+        # Nothing was resolved, so the gap reports no connection rather than inventing one.
+        assert all(gap.connection is None for gap in e.value.uncovered.values())
+
+    def test_full_coverage_proceeds_exactly_as_it_would_without_the_gate(self, nr: Nornir) -> None:
+        """US3 acceptance 3."""
+        register_all(spy_ios_get_config, spy_eos_get_config)
+        covered = nr.filter(filter_func=only_covered)
+
+        gated = covered.run_task(
+            GET_CONFIG, GetConfigInput(), connection="spy", on_missing="fail_run"
+        )
+        ungated = covered.run_task(GET_CONFIG, GetConfigInput(), connection="spy")
+
+        assert not gated.failed
+        assert set(gated) == set(COVERED)
+        assert {name: r[0].result for name, r in gated.items()} == {
+            name: r[0].result for name, r in ungated.items()
+        }
+
+    def test_a_coverage_failure_emits_no_processor_hooks(self, nr: Nornir) -> None:
+        """
+        Preflight runs before ``_prepare_run``, so it cannot leave a ``task_started`` behind with
+        no matching ``task_completed`` — the state a processor writing to an external system would
+        never recover from.
+        """
+        register_all(sync_get_config)
+        recorder = RecordingProcessor()
+
+        with pytest.raises(TaskCoverageError):
+            nr.with_processors([recorder]).run_task(
+                GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+            )
+
+        assert recorder.events == []
+
+    @pytest.mark.parametrize("value", ["fail-run", "FAIL_RUN", "", "skipp"])
+    def test_a_misspelled_gate_raises_instead_of_running_the_change(
+        self, nr: Nornir, value: str
+    ) -> None:
+        """
+        US3 acceptance 5. Registered over ``spy``, so the assertion is not merely that it raised
+        but that the change-bearing implementation never reached a device.
+        """
+        register_all(spy_ios_get_config, spy_eos_get_config)
+
+        with pytest.raises(ValueError, match=r"skip.*fail_run"):
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="spy", on_missing=value)
+
+        assert SpyConnectionPlugin.opened == []
+
+
+class TestPreflightAndDispatchCannotDisagree:
+    """T032 / critique E4: one set of ``_resolve_*`` helpers, two consumption styles."""
+
+    def test_preflight_reports_exactly_the_hosts_that_fail_under_skip(self, nr: Nornir) -> None:
+        register_all(sync_get_config, async_get_config)  # ios sync; eos async-only; junos nothing
+
+        # Gated first: a "skip" run records its failures in nr.data.failed_hosts, which would then
+        # shrink the second run's host selection — and the preflight walks that same selection.
+        with pytest.raises(TaskCoverageError) as e:
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run")
+        skipped = nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        failed_on_coverage = {
+            name for name, r in skipped.items() if isinstance(r[0].exception, TaskLibraryError)
+        }
+        assert set(e.value.uncovered) == failed_on_coverage
+        # Guards the assertion above against passing because both sides are empty.
+        assert failed_on_coverage == {"rtr-eos-1", UNCOVERED}
+        assert not skipped["rtr-ios-1"].failed
+
+    def test_a_host_that_passes_preflight_never_fails_on_coverage_during_the_run(
+        self, nr: Nornir
+    ) -> None:
+        register_all(sync_get_config, sync_eos_get_config)
+        covered = nr.filter(filter_func=only_covered)
+
+        results = covered.run_task(
+            GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run"
+        )
+
+        assert not results.failed
+        assert all(r[0].exception is None for r in results.values())
+        assert set(results) == set(COVERED)
