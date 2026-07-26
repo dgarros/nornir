@@ -152,11 +152,11 @@ class Task:
         self._start_before(host)
         try:
             logger.debug("Host %r: running task %r", self.host.name, self.name)
-            returned = self.task(self, **self.params)
+            r = self.task(self, **self.params)
         except Exception as e:
             r = self._start_exception(e, host)
         else:
-            if inspect.isawaitable(returned):
+            if inspect.isawaitable(r):
                 # An 'async def' task reaching a synchronous runner used to be wrapped as
                 # Result(result=<coroutine object ...>): the run reported success with a
                 # meaningless result, and Python emitted a bare "coroutine was never
@@ -170,10 +170,15 @@ class Task:
                 # Raised here and not inside the try above on purpose: this is the caller's
                 # mistake, not the device's, so it must propagate out of nr.run() rather
                 # than be recorded as a failed Result on every host in turn.
-                if inspect.iscoroutine(returned):
-                    returned.close()
+                #
+                # The variable is named 'r' rather than something more descriptive because
+                # the assignment's source text appears verbatim in a failed task's traceback,
+                # which docs/tutorial notebooks store as expected output. Renaming it breaks
+                # `make nbval`. See docs/nbval_sanitize.cfg.
+                if inspect.iscoroutine(r):
+                    r.close()
                 raise AsyncTaskOnSyncRunnerError(self.task)
-            r = self._start_result(returned, host)
+            r = self._start_result(r, host)
         return self._start_after(r, host)
 
     async def astart(self, host: "Host") -> "MultiResult":
