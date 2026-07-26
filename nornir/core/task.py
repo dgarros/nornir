@@ -74,51 +74,36 @@ class Task:
     def __repr__(self) -> str:
         return self.name
 
-    def start(self, host: "Host") -> "MultiResult":
-        """
-        Run the task for the given host.
-
-        Arguments:
-            host (:obj:`nornir.core.inventory.Host`): Host we are operating with. Populated right
-              before calling the ``task``
-            nornir(:obj:`nornir.core.Nornir`): Populated right before calling
-              the ``task``
-
-        Returns:
-            host (:obj:`nornir.core.task.MultiResult`): Results of the task and its subtasks
-        """
+    def _start_before(self, host: "Host") -> None:
+        """Bind the host and dispatch the ``started`` processor hook."""
         self.host = host
 
         if self.parent_task is not None:
             self.processors.subtask_instance_started(self, host)
         else:
             self.processors.task_instance_started(self, host)
-        try:
-            logger.debug("Host %r: running task %r", self.host.name, self.name)
-            r = self.task(self, **self.params)
-            if not isinstance(r, Result):
-                r = Result(host=host, result=r)
 
-        except NornirSubTaskError as e:
-            tb = traceback.format_exc()
-            logger.error(
-                "Host %r: task %r failed with traceback:\n%s",
-                self.host.name,
-                self.name,
-                tb,
-            )
-            r = Result(host, exception=e, result=str(e), failed=True)
+    def _start_result(self, r: Any, host: "Host") -> "Result":
+        """Normalize whatever the task function returned into a ``Result``."""
+        if not isinstance(r, Result):
+            return Result(host=host, result=r)
+        return r
 
-        except Exception as e:
-            tb = traceback.format_exc()
-            logger.error(
-                "Host %r: task %r failed with traceback:\n%s",
-                self.host.name,
-                self.name,
-                tb,
-            )
-            r = Result(host, exception=e, result=tb, failed=True)
+    def _start_exception(self, e: Exception, host: "Host") -> "Result":
+        """Log the traceback and turn an exception raised by the task into a failed ``Result``."""
+        tb = traceback.format_exc()
+        logger.error(
+            "Host %r: task %r failed with traceback:\n%s",
+            self.host.name,
+            self.name,
+            tb,
+        )
+        if isinstance(e, NornirSubTaskError):
+            return Result(host, exception=e, result=str(e), failed=True)
+        return Result(host, exception=e, result=tb, failed=True)
 
+    def _start_after(self, r: "Result", host: "Host") -> "MultiResult":
+        """Name the result, default its severity, record it and dispatch the ``completed`` hook."""
         r.name = self.name
 
         if r.severity_level == DEFAULT_SEVERITY_LEVEL:
@@ -134,6 +119,27 @@ class Task:
         else:
             self.processors.task_instance_completed(self, host, self.results)
         return self.results
+
+    def start(self, host: "Host") -> "MultiResult":
+        """
+        Run the task for the given host.
+
+        Arguments:
+            host (:obj:`nornir.core.inventory.Host`): Host we are operating with. Populated right
+              before calling the ``task``
+            nornir(:obj:`nornir.core.Nornir`): Populated right before calling
+              the ``task``
+
+        Returns:
+            host (:obj:`nornir.core.task.MultiResult`): Results of the task and its subtasks
+        """
+        self._start_before(host)
+        try:
+            logger.debug("Host %r: running task %r", self.host.name, self.name)
+            r = self._start_result(self.task(self, **self.params), host)
+        except Exception as e:
+            r = self._start_exception(e, host)
+        return self._start_after(r, host)
 
     def run(self, task: Callable[..., Any], **kwargs: Any) -> "MultiResult":
         """
@@ -221,7 +227,7 @@ class Result:
         self.diff = diff
         self.failed = failed
         self.exception = exception
-        self.name = None
+        self.name: Optional[str] = None
         self.severity_level = severity_level
 
         self.stdout: Optional[str] = None
