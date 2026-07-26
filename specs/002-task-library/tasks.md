@@ -30,7 +30,7 @@ Single-package library layout, per plan.md → Project Structure: `nornir/` for 
 
 **Purpose**: the registry seam and the test isolation everything else depends on.
 
-- [ ] **T001** [—] Add the `nornir.tasks` entry-point group to `pyproject.toml` under
+- [X] **T001** [—] Add the `nornir.tasks` entry-point group to `pyproject.toml` under
   `[project.entry-points]`. Declares the group only — core registers no implementations of its own
   (Constitution II). *Ref: FR-022, contracts §2.*
 - [ ] **T002** [—] Add `TaskPluginRegister.auto_register()` to `nornir/init_nornir.py`, alongside the four
@@ -52,25 +52,25 @@ Single-package library layout, per plan.md → Project Structure: `nornir/` for 
 **Purpose**: contract types, protocols, exceptions, and the registry. Nothing here is user-visible on its
 own, and everything after it depends on all of it.
 
-- [ ] **T004** [—] Create `nornir/core/tasks.py` with `TaskDefinition(Generic[InputT, OutputT])` —
+- [X] **T004** [—] Create `nornir/core/tasks.py` with `TaskDefinition(Generic[InputT, OutputT])` —
   `name`, `input_model`, `output_model` as read-only properties. Generic on purpose: it is what lets a
   `run_task` call site keep its output type. Reject an empty `name` at construction.
   *Ref: FR-001, data-model §1.*
-- [ ] **T005** [—] In the same module add the sibling protocols `TaskImplementation` and
+- [X] **T005** [—] In the same module add the sibling protocols `TaskImplementation` and
   `AsyncTaskImplementation`, with identical parameter lists in the same order. **Two protocols, not one
   with both members** — `typing.Protocol` has no optional members, so a combined protocol would make every
   single-colour implementation non-conforming under mypy. Carry a module docstring explaining this, mirroring
   `nornir/core/plugins/connections.py`. *Ref: FR-001, research D7, contracts §1.*
-- [ ] **T006** [—] In the same module add the `implements(task, *, platform, connection)` decorator,
+- [X] **T006** [—] In the same module add the `implements(task, *, platform, connection)` decorator,
   attaching `nornir_task_name` / `nornir_platform` / `nornir_connection` and returning the function
   **unchanged** so it stays directly callable and testable. Accept either a `str` or a `TaskDefinition` as
   `task`. **No colour argument** — colour is derived at registration. *Ref: FR-003, data-model §2.*
-- [ ] **T007** [—] Add to `nornir/core/exceptions.py`: `TaskLibraryError`, `NoImplementationRegistered`,
+- [X] **T007** [—] Add to `nornir/core/exceptions.py`: `TaskLibraryError`, `NoImplementationRegistered`,
   `NoConnectionForHost`, `TaskOutputValidationError`, `TaskCoverageError` (with an `uncovered` attribute),
   and `ImplementationColourMismatch` inheriting from **both** `TaskLibraryError` and the existing
   `NornirAsyncError` so `except NornirAsyncError` catches every colour problem in one place. Add the
   frozen `CoverageGap` dataclass. *Ref: FR-011, FR-018, research D9, data-model §6.*
-- [ ] **T008** [—] Create `nornir/core/plugins/tasks.py` with `TASKS_PLUGIN_PATH = "nornir.tasks"` and
+- [X] **T008** [—] Create `nornir/core/plugins/tasks.py` with `TASKS_PLUGIN_PATH = "nornir.tasks"` and
   `TaskRegister`, using **instance-level** storage (`self._available`, `self._definitions`).
   **Do not subclass or instantiate `PluginRegister`**: its `available` is a class attribute shared by every
   register in the process — verified, `ConnectionPluginRegister.available is RunnersPluginRegister.available`
@@ -78,7 +78,7 @@ own, and everything after it depends on all of it.
   `register`, `deregister`, `deregister_all`, `get_implementation`, `has_any_colour`. Derive colour with
   `is_async_task`. Reuse `PluginAlreadyRegistered` / `PluginNotRegistered` semantics. Expose the
   `TaskPluginRegister` singleton. *Ref: FR-002, FR-003, FR-020, research D1–D3, contracts §2.*
-- [ ] **T009** [—] Implement `TaskRegister.auto_register()`: load each `nornir.tasks` entry point, accept a
+- [X] **T009** [—] Implement `TaskRegister.auto_register()`: load each `nornir.tasks` entry point, accept a
   single implementation **or a list/tuple** of them, read each one's self-describing attributes, and raise
   `ValueError` naming the missing attribute and `@implements` if any is absent. The entry-point *name* is a
   label used in conflict messages only. *Ref: FR-022, research D4.*
