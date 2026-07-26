@@ -75,7 +75,42 @@ class AsyncRunner:
             # We drive our own loop and refuse to nest, patch or replace the caller's one
             raise RunnerInEventLoopError(self)
 
-        return asyncio.run(self.arun(task, hosts))
+        return asyncio.run(self._arun_and_close(task, hosts))
+
+    async def _arun_and_close(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        """
+        :meth:`arun` plus the connection cleanup that only the loop-owning entrypoint can do.
+
+        Deliberately *not* folded into :meth:`arun`: under ``Nornir.arun`` the caller owns the
+        loop, it outlives the call, and reusing a connection across calls is the supported
+        pattern there (FR-015, research.md D11).
+        """
+        try:
+            return await self.arun(task, hosts)
+        finally:
+            # In a `finally` because a run that raised still has to give its connections back
+            # before the loop dies — a leak is a leak either way.
+            await self._aclose_async_connections(hosts)
+
+    async def _aclose_async_connections(self, hosts: List[Host]) -> None:
+        """
+        Close the async connections opened under *this* loop, before ``asyncio.run`` tears it
+        down. ``host.connections`` outlives the loop, so a cached transport bound to a closed
+        loop would make the next ``run()`` fail with an opaque cross-loop error (research.md
+        D11).
+
+        Only connections carrying a record of the running loop are closed. Sync connections have
+        no loop affinity and never get a record, so their cross-run caching — long-standing
+        documented behaviour, see ``docs/howto/handling_connections.ipynb`` — keeps working
+        untouched. A record naming some *other* loop belongs to a caller-owned ``arun()`` loop
+        and is not ours to close either.
+        """
+        loop = asyncio.get_running_loop()
+        for host in hosts:
+            # Materialised because aclose_connection mutates _connection_loops as it goes.
+            opened_here = [n for n, ref in host._connection_loops.items() if ref() is loop]
+            for name in opened_here:
+                await host.aclose_connection(name)
 
     async def arun(self, task: Task, hosts: List[Host]) -> AggregatedResult:
         # Validated once, here, rather than per host: a sync task cannot be awaited by any

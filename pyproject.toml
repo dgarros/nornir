@@ -29,6 +29,11 @@ async = "nornir.plugins.runners:AsyncRunner"
 [project.entry-points."nornir.plugins.inventory"]
 SimpleInventory = "nornir.plugins.inventory.simple:SimpleInventory"
 
+[project.entry-points."nornir.plugins.connections"]
+# The reference async connection plugin (FR-006). Read nornir/plugins/connections/echo.py
+# before copying it: protocol reference only, no authentication, no encryption.
+async_echo = "nornir.plugins.connections.echo:AsyncEcho"
+
 [dependency-groups]
 dev = [
     "decorator",
