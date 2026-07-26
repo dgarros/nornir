@@ -158,10 +158,10 @@ while it happens. Keep output models cheap, or keep large blobs as plain string 
 `ios` has only a *sync* implementation, so under `arun_task` it fails — but not with a vague dispatch miss:
 
 ```text
-ImplementationColourMismatch: host 'rtr-ios-1': task 'get_config' has a sync implementation
-registered for (platform='ios', connection='napalm'), but arun_task needs an async one.
-Either call nr.run_task(...) with a sync runner, or install an async implementation for
-(ios, napalm).
+Host 'rtr-ios-1': task 'get_config' is registered for platform 'ios' and connection 'napalm' in
+the sync colour only, but 'await nr.arun_task(...)' requires the async colour. Either run it
+through the other entry point, 'nr.run_task(...)', or install an implementation of task
+'get_config' that is async for (platform='ios', connection='napalm').
 ```
 
 This is the common case while the plugin ecosystem migrates, which is why it is a distinct exception class
