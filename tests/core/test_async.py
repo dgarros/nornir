@@ -11,7 +11,11 @@ import pytest
 
 from nornir.core import Nornir
 from nornir.core.configuration import Config
-from nornir.core.exceptions import NornirExecutionError, RunnerNotAsyncError
+from nornir.core.exceptions import (
+    NornirExecutionError,
+    RunnerNotAsyncError,
+    SyncTaskOnAsyncRunnerError,
+)
 from nornir.core.plugins.connections import ConnectionPluginRegister
 from nornir.core.task import AggregatedResult, Result, Task
 from nornir.plugins.runners import AsyncRunner, ThreadedRunner
@@ -25,6 +29,10 @@ SHARED_NAME = "equivalence"
 
 class CustomException(Exception):
     pass
+
+
+class HostExploded(BaseException):
+    """Not an Exception, so Task.astart does not convert it into a failed Result."""
 
 
 async def an_async_task(task: Task) -> Result:
@@ -190,14 +198,20 @@ class TestCancellation:
     @pytest.mark.asyncio
     async def test_cancellation_propagates_to_every_in_flight_host(self, nornir: Nornir) -> None:
         started = 0
-        finished = 0
+        cancelled = 0
 
         async def slow(task: Task) -> Result:
-            nonlocal started, finished
+            nonlocal started, cancelled
             started += 1
-            await asyncio.sleep(5)
-            finished += 1  # pragma: no cover - cancellation must get here first
-            return Result(host=task.host)
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                # Counting cancellations, not non-completions: "never finished" is also what a
+                # host orphaned by an un-awaited gather looks like, so it proves nothing on its
+                # own. Only a CancelledError delivered *into* the host says it was cancelled.
+                cancelled += 1
+                raise
+            return Result(host=task.host)  # pragma: no cover - cancellation gets here first
 
         run = asyncio.create_task(nornir.with_runner(AsyncRunner(num_workers=5)).arun(slow))
         await asyncio.sleep(0.1)
@@ -208,9 +222,68 @@ class TestCancellation:
 
         assert started > 0, "cancelled before any host began, so nothing was proven"
         # Let the cancellation settle: without the pause a coroutine still queued to resume
-        # could increment finished after the assertion.
+        # could be counted after the assertion.
         await asyncio.sleep(0.2)
+        assert cancelled == started
+
+    @pytest.mark.asyncio
+    async def test_a_host_escaping_astart_cancels_its_siblings(self, nornir: Nornir) -> None:
+        """
+        ``gather`` does not cancel siblings by itself — the docs are explicit that the other
+        awaitables "won't be cancelled and will continue to run". Anything escaping ``astart``
+        (a raising processor, a BaseException like the one below) therefore used to leave every
+        other host running with nobody to collect it, while the ``run()`` cleanup closed their
+        connections underneath them.
+        """
+        started = 0
+        cancelled = 0
+        finished = 0
+
+        async def one_host_explodes(task: Task) -> Result:
+            nonlocal started, cancelled, finished
+            if task.host.name == FAILING_HOST:
+                # A BaseException, so astart's `except Exception` does not turn it into a
+                # failed Result — it escapes into the gather, which is the case under test.
+                # (KeyboardInterrupt and SystemExit would do too, but asyncio hands those
+                # straight to the loop instead of to the gathering task.)
+                raise HostExploded
+            started += 1
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                cancelled += 1
+                raise
+            finished += 1  # pragma: no cover - the sibling must be cancelled first
+            return Result(host=task.host)
+
+        with pytest.raises(HostExploded):
+            await nornir.with_runner(AsyncRunner()).arun(one_host_explodes)
+
+        await asyncio.sleep(0.2)
+        assert started > 0, "no sibling was in flight, so nothing was proven"
+        assert cancelled == started
         assert finished == 0
+
+
+class TestSubtaskColour:
+    """A sync subtask awaited by Task.arun names the mistake instead of failing on the await."""
+
+    @pytest.mark.asyncio
+    async def test_sync_subtask_is_rejected(self, nornir: Nornir) -> None:
+        def a_sync_subtask(task: Task) -> Result:
+            return Result(host=task.host)  # pragma: no cover - must never be called
+
+        async def parent(task: Task) -> Any:
+            return await task.arun(a_sync_subtask)
+
+        result = await nornir.with_runner(AsyncRunner()).arun(parent, raise_on_error=False)
+
+        assert result.failed
+        failure = next(iter(result.values()))[0]
+        # Not "object Result can't be used in 'await' expression".
+        assert isinstance(failure.exception, SyncTaskOnAsyncRunnerError)
+        assert "a_sync_subtask" in str(failure.exception)
+        assert "async def" in str(failure.exception)
 
 
 class DummyConnectionPlugin:

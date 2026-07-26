@@ -63,7 +63,10 @@ including the rejected alternatives, is ``docs/adr/0001-async-support.md``; the 
   different loop raises ``ConnectionLoopMismatchError`` instead of hanging or failing opaquely.
   Synchronous connections are untouched and keep caching across runs exactly as before.
 - Added ``ConnectionNotAsync``, raised when a connection is requested asynchronously but the
-  registered plugin is synchronous only.
+  registered plugin is synchronous only — on the open path and on a cache hit alike, so a
+  connection opened earlier by ``get_connection`` is never handed to an async task.
+- Added ``ConnectionNotSync``, its mirror image: ``open_connection`` and ``close_connection`` raise
+  it for an async-only plugin instead of a bare ``AttributeError``.
 
 3.5.0 - January 8 2025
 ----------------------

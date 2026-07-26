@@ -7,6 +7,7 @@ from nornir.core.exceptions import (
     AsyncTaskOnSyncRunnerError,
     NornirExecutionError,
     NornirSubTaskError,
+    SyncTaskOnAsyncRunnerError,
 )
 
 if TYPE_CHECKING:
@@ -258,8 +259,16 @@ class Task:
             nornir.with_runner(AsyncRunner()).run(grouped_tasks)
 
         Raises :obj:`nornir.core.exceptions.NornirSubTaskError` if the subtask failed, exactly
-        as :meth:`run` does.
+        as :meth:`run` does, and
+        :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError` if ``task`` is a plain ``def``.
         """
+        # The mirror of the awaitable check in start(): awaiting a plain function's return value
+        # gives "object Result can't be used in 'await' expression", which names neither the
+        # subtask nor the fix. Checked before the subtask is built so no processor hook fires
+        # for a subtask that never runs.
+        if not is_async_task(task):
+            raise SyncTaskOnAsyncRunnerError(task, self.nornir.runner)
+
         run_task = self._run_before(task, kwargs)
         return self._run_after(run_task, await run_task.astart(self.host))
 

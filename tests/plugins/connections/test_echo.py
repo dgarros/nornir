@@ -17,6 +17,7 @@ must be a plain ``def`` test — ``run()`` refuses to nest inside a running loop
 """
 
 import asyncio
+import logging
 import queue
 import threading
 from typing import Any, Dict, Iterator, Optional
@@ -155,6 +156,143 @@ class TestConnectionLifetime:
 
         await nr.aclose_connections()
         assert host.connections == {}
+
+
+class SyncDummy:
+    """A synchronous plugin. No socket: these tests are about the cleanup filter, not the wire."""
+
+    def open(
+        self,
+        hostname: Optional[str],
+        username: Optional[str],
+        password: Optional[str],
+        port: Optional[int],
+        platform: Optional[str],
+        extras: Optional[Dict[str, Any]] = None,
+        configuration: Optional[Config] = None,
+    ) -> None:
+        self.connection = True
+
+    def close(self) -> None:
+        self.connection = False
+
+
+class AsyncDummy:
+    """The async counterpart of :class:`SyncDummy`, so it carries a loop record."""
+
+    def __init__(self) -> None:
+        self.connection: Any = None
+        self.closed = False
+
+    async def aopen(
+        self,
+        hostname: Optional[str],
+        username: Optional[str],
+        password: Optional[str],
+        port: Optional[int],
+        platform: Optional[str],
+        extras: Optional[Dict[str, Any]] = None,
+        configuration: Optional[Config] = None,
+    ) -> None:
+        self.hostname = hostname
+        self.connection = True
+
+    async def aclose(self) -> None:
+        self.closed = True
+        self.connection = None
+
+
+class UncloseableAsync(AsyncDummy):
+    """Closes fine on every host but ``boom``, where it raises."""
+
+    async def aclose(self) -> None:
+        if self.hostname == "boom":
+            raise RuntimeError("aclose is broken")
+        await super().aclose()
+
+
+async def open_dummy(task: Task, conn_name: str) -> Result:
+    await task.host.aget_connection(conn_name, task.nornir.config)
+    return Result(host=task.host, result=task.host.name)
+
+
+async def opens_nothing(task: Task) -> Result:
+    await asyncio.sleep(0)
+    return Result(host=task.host, result=task.host.name)
+
+
+class TestRunnerCleanupOwnership:
+    """
+    The runner's cleanup closes what *its own* loop opened, and nothing else. Both halves of
+    that filter are behaviour someone depends on, so both are pinned here.
+    """
+
+    def test_a_sync_connection_opened_during_a_run_stays_cached(self) -> None:
+        ConnectionPluginRegister.register("sync_dummy", SyncDummy)
+
+        async def open_a_sync_connection(task: Task) -> Result:
+            await asyncio.sleep(0)
+            task.host.get_connection("sync_dummy", task.nornir.config)
+            return Result(host=task.host, result=task.host.name)
+
+        nr = make_nornir(0)
+
+        assert not nr.run(open_a_sync_connection).failed
+
+        # Sync connections have no loop affinity, so nothing about the async cleanup applies to
+        # them: caching them across runs is long-standing documented behaviour
+        # (docs/howto/handling_connections.ipynb) and closing them here would break it.
+        for host in nr.inventory.hosts.values():
+            assert host.connections["sync_dummy"].connection is True
+        nr.close_connections()
+
+    def test_a_connection_owned_by_the_callers_loop_survives_a_later_run(self) -> None:
+        ConnectionPluginRegister.register("async_dummy", AsyncDummy)
+        nr = make_nornir(0)
+        host = nr.inventory.hosts["echo1"]
+
+        # asyncio.run(): the *caller* owns this loop, and arun() closes nothing behind its back.
+        asyncio.run(nr.arun(open_dummy, conn_name="async_dummy"))
+        conn = host.connections["async_dummy"]
+        assert isinstance(conn, AsyncDummy)
+
+        assert not nr.run(opens_nothing).failed
+
+        # A record naming another loop is not this run's to close.
+        assert host.connections["async_dummy"] is conn
+        assert conn.closed is False
+
+    def test_a_close_that_raises_neither_hides_the_result_nor_stops_the_cleanup(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ConnectionPluginRegister.register("uncloseable", UncloseableAsync)
+        hosts = Hosts(
+            {name: Host(name=name, hostname=name) for name in ("boom", "fine")},
+        )
+        nr = Nornir(
+            inventory=Inventory(hosts=hosts, groups=Groups(), defaults=Defaults()),
+            runner=AsyncRunner(),
+        )
+
+        # InitNornir elsewhere in the suite sets propagate=False on the 'nornir' logger, and
+        # caplog only ever sees what reaches the root logger.
+        nornir_logger = logging.getLogger("nornir")
+        propagate = nornir_logger.propagate
+        nornir_logger.propagate = True
+        try:
+            with caplog.at_level(logging.ERROR):
+                result = nr.run(open_dummy, conn_name="uncloseable")
+        finally:
+            nornir_logger.propagate = propagate
+
+        # The run's own outcome outranks anything that happens during cleanup.
+        assert not result.failed
+        assert {n: r[0].result for n, r in result.items()} == {"boom": "boom", "fine": "fine"}
+        # And the failure did not abandon the hosts queued behind it.
+        assert hosts["fine"].connections == {}
+        assert "boom" in caplog.text and "uncloseable" in caplog.text
+        # Not silently dropped either: it is still cached, so it can still be dealt with.
+        assert hosts["boom"].connections["uncloseable"].connection is True
 
 
 class ShoutConnection:

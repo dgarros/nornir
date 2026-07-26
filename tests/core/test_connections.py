@@ -11,6 +11,7 @@ from nornir.core.exceptions import (
     ConnectionLoopMismatchError,
     ConnectionNotAsync,
     ConnectionNotOpen,
+    ConnectionNotSync,
     PluginAlreadyRegistered,
     PluginNotRegistered,
 )
@@ -80,6 +81,13 @@ class AsyncDummyConnectionPlugin:
 
 class FailedConnection(Exception):
     pass
+
+
+class FailingCloseConnectionPlugin(DummyConnectionPlugin):
+    """Opens fine, refuses to close — the case where popping before closing loses the handle."""
+
+    def close(self) -> None:
+        raise FailedConnection("close failed")
 
 
 class FailedConnectionPlugin:
@@ -373,5 +381,87 @@ class TestAsyncConnections:
         # The loop record must be weak, or every closed loop is pinned for the process lifetime.
         assert isinstance(host._connection_loops["async_dummy"], weakref.ref)
 
-        with pytest.raises(ConnectionLoopMismatchError, match="arun"):
+        with pytest.raises(ConnectionLoopMismatchError, match="arun") as e:
             asyncio.run(host.aget_connection("async_dummy", config))
+
+        # The advice has to be followable: the stale entry is still cached, so "reopen it"
+        # alone would only earn a ConnectionAlreadyOpen.
+        assert "dev1" in str(e.value)
+        assert "aclose_connection" in str(e.value)
+
+    @pytest.mark.asyncio
+    async def test_a_cached_sync_connection_is_refused_by_aget(self) -> None:
+        """The colour check must cover the cache-hit path, not only the open path."""
+        host = Host(name="dev1")
+        config = Config()
+
+        host.get_connection("sync_dummy", config)
+
+        with pytest.raises(ConnectionNotAsync, match="sync_dummy"):
+            await host.aget_connection("sync_dummy", config)
+
+    @pytest.mark.asyncio
+    async def test_the_sync_path_refuses_an_async_only_plugin(self) -> None:
+        """The mirror of ConnectionNotAsync: a named error, not a bare AttributeError."""
+        host = Host(name="dev1")
+        config = Config()
+
+        with pytest.raises(ConnectionNotSync, match="async_dummy"):
+            host.get_connection("async_dummy", config)
+        assert host.connections == {}
+
+        await host.aopen_connection("async_dummy", config)
+        with pytest.raises(ConnectionNotSync, match="async_dummy"):
+            host.close_connection("async_dummy")
+
+        # Refused, not consumed: the connection is open and there is still a handle on it.
+        assert host.connections["async_dummy"].connection is True
+        await host.aclose_connection("async_dummy")
+        assert host.connections == {}
+
+    def test_close_that_raises_leaves_the_connection_cached(self) -> None:
+        ConnectionPluginRegister.register("failing_close", FailingCloseConnectionPlugin)
+        host = Host(name="dev1")
+        config = Config()
+
+        host.open_connection("failing_close", config)
+        with pytest.raises(FailedConnection):
+            host.close_connection("failing_close")
+
+        # Popping before close() would drop the last handle on a still-open connection.
+        assert host.connections["failing_close"].connection is True
+
+    def test_cross_loop_close_of_a_live_loop_raises(self) -> None:
+        """Only the loop that owns a connection may close it — and a refusal keeps the cache."""
+        host = Host(name="dev1")
+        config = Config()
+        owner = asyncio.new_event_loop()
+        try:
+            owner.run_until_complete(host.aopen_connection("async_dummy", config))
+
+            with pytest.raises(ConnectionLoopMismatchError, match="dev1"):
+                asyncio.run(host.aclose_connection("async_dummy"))
+
+            assert host.connections["async_dummy"].connection is True
+
+            owner.run_until_complete(host.aclose_connections())
+            assert host.connections == {}
+        finally:
+            owner.close()
+
+    def test_a_dead_loops_connection_is_dropped_without_stopping_the_rest(self) -> None:
+        host = Host(name="dev1")
+        config = Config()
+
+        asyncio.run(host.aopen_connection("async_dummy", config))  # its loop is gone afterwards
+        stale = host.connections["async_dummy"]
+        host.open_connection("sync_dummy", config)
+        sync_conn = host.connections["sync_dummy"]
+
+        asyncio.run(host.aclose_connections())
+
+        # Nothing was awaited on a transport bound to a dead loop, and — the point — the entries
+        # behind it were still closed instead of being abandoned behind the error.
+        assert host.connections == {}
+        assert stale.connection is True
+        assert sync_conn.connection is False

@@ -22,6 +22,7 @@ from nornir.core.exceptions import (
     ConnectionLoopMismatchError,
     ConnectionNotAsync,
     ConnectionNotOpen,
+    ConnectionNotSync,
 )
 from nornir.core.plugins.connections import (
     AsyncConnectionPlugin,
@@ -524,6 +525,8 @@ class Host(InventoryElement):
 
         Raises:
             AttributeError: if it's unknown how to establish a connection for the given type
+            :obj:`nornir.core.exceptions.ConnectionNotSync`: if the registered plugin only
+              implements the async protocol (``aopen``/``aclose``)
 
         Returns:
             An already established connection
@@ -534,10 +537,13 @@ class Host(InventoryElement):
             raise ConnectionAlreadyOpen(conn_name)
 
         plugin = ConnectionPluginRegister.get_plugin(conn_name)
-        # The register holds both colours of plugin; this is the sync path, so narrow to the sync
-        # protocol. Behaviour is unchanged — a plugin without `open` raised AttributeError before
-        # this cast existed and still does.
-        conn_obj = cast("ConnectionPlugin", plugin())
+        # The register holds both colours of plugin; this is the sync path. An async-only plugin
+        # is a supported registration, so meeting one here is the caller's mistake and gets the
+        # mirror image of aopen_connection's ConnectionNotAsync rather than a bare AttributeError.
+        instance = plugin()
+        if not hasattr(instance, "open"):
+            raise ConnectionNotSync(conn_name)
+        conn_obj = cast("ConnectionPlugin", instance)
         if default_to_host_attributes:
             conn_params = self.get_connection_parameters(conn_name)
             hostname = hostname if hostname is not None else conn_params.hostname
@@ -565,12 +571,17 @@ class Host(InventoryElement):
         if conn_name not in self.connections:
             raise ConnectionNotOpen(conn_name)
 
-        conn_obj = self.connections.pop(conn_name)
+        # The cache holds both colours; this is the sync path. An async-only connection has no
+        # `close()`, which is the caller's mistake — use aclose_connection() for those.
+        conn_obj = self.connections[conn_name]
+        if not hasattr(conn_obj, "close"):
+            raise ConnectionNotSync(conn_name)
+
+        cast("ConnectionPlugin", conn_obj).close()
+        # Dropped only once close() has returned: popping first loses the last handle on a
+        # connection that is still open if close() raises.
+        del self.connections[conn_name]
         self._connection_loops.pop(conn_name, None)
-        if conn_obj is not None:
-            # The cache holds both colours; this is the sync path. An async-only connection has
-            # no `close()`, which is the caller's mistake — use aclose_connection() for those.
-            cast("ConnectionPlugin", conn_obj).close()
 
     def close_connections(self) -> None:
         # Decouple deleting dictionary elements from iterating over connections dict
@@ -614,6 +625,12 @@ class Host(InventoryElement):
                 extras=conn.extras,
             )
         else:
+            # A cache hit is not a free pass: get_connection() may have opened this name first,
+            # and handing its sync connection back here would silently give an async task an
+            # object it cannot await. Same error as the open path, wherever the cache came from.
+            cached = self.connections[connection]
+            if not hasattr(cached, "aopen") or not hasattr(cached, "aclose"):
+                raise ConnectionNotAsync(connection)
             self._check_connection_loop(connection)
         return self.connections[connection].connection
 
@@ -624,7 +641,7 @@ class Host(InventoryElement):
         """
         loop_ref = self._connection_loops.get(connection)
         if loop_ref is not None and loop_ref() is not asyncio.get_running_loop():
-            raise ConnectionLoopMismatchError(connection)
+            raise ConnectionLoopMismatchError(connection, self.name)
 
     async def aopen_connection(
         self,
@@ -691,20 +708,41 @@ class Host(InventoryElement):
         Close the connection, awaiting ``aclose()`` on an async plugin and calling ``close()``
         on a sync one, so a mixed cache closes correctly either way.
 
+        Like :meth:`aget_connection`, this refuses to touch a connection belonging to another
+        live event loop: only the loop that owns a transport can close it, and awaiting
+        ``aclose()`` from here fails with an opaque ``RuntimeError``. If that loop is already
+        gone there is nothing left to close, so the cache entry is simply dropped.
+
         Raises:
             :obj:`nornir.core.exceptions.ConnectionNotOpen`: if no connection of that name is open
+            :obj:`nornir.core.exceptions.ConnectionLoopMismatchError`: if the connection was
+              opened under a different event loop that is still running
         """
         conn_name = connection
         if conn_name not in self.connections:
             raise ConnectionNotOpen(conn_name)
 
-        conn_obj = self.connections.pop(conn_name)
-        self._connection_loops.pop(conn_name, None)
+        loop_ref = self._connection_loops.get(conn_name)
+        owner = loop_ref() if loop_ref is not None else None
+        if loop_ref is not None and owner is not asyncio.get_running_loop():
+            if owner is not None and not owner.is_closed():
+                raise ConnectionLoopMismatchError(conn_name, self.name)
+            # The owning loop died and took the usable half of the connection with it. Dropping
+            # the entry is the whole of what can still be done about it.
+            del self.connections[conn_name]
+            del self._connection_loops[conn_name]
+            return
+
+        conn_obj = self.connections[conn_name]
         aclose = getattr(conn_obj, "aclose", None)
         if aclose is not None:
             await aclose()
         else:
             cast("ConnectionPlugin", conn_obj).close()
+        # Dropped only once the close has succeeded: popping first loses the last handle on a
+        # connection that is still open, and empties the cache aclose_connections() iterates.
+        del self.connections[conn_name]
+        self._connection_loops.pop(conn_name, None)
 
     async def aclose_connections(self) -> None:
         # Decouple deleting dictionary elements from iterating over connections dict

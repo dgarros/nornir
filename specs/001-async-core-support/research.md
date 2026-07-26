@@ -189,11 +189,22 @@ Three details that matter:
    a running loop and then reused across `asyncio.run()` calls binds to a dead loop. Constructing it
    per run also makes the runner instance safely reusable, matching `ThreadedRunner` (which builds a
    fresh `ThreadPoolExecutor` per `run`).
-2. **`gather` without `return_exceptions=True`.** `Task.astart` already catches every `Exception` per
-   host and converts it to a failed `Result` (same as the sync path), so `gather` normally sees no
-   exceptions. Leaving `return_exceptions` off preserves `gather`'s propagate-and-cancel-children
-   behaviour, which is what satisfies the cancellation edge case: cancelling the outer
-   `await nr.arun(...)` cancels every in-flight host rather than orphaning it.
+2. **`gather` without `return_exceptions=True`, over explicit tasks.** `Task.astart` already catches
+   every `Exception` per host and converts it to a failed `Result` (same as the sync path), so
+   `gather` normally sees no exceptions. Leaving `return_exceptions` off means anything that does
+   escape `astart` propagates immediately instead of being collected into the results.
+
+   > **Correction.** This decision originally claimed that leaving `return_exceptions` off
+   > "preserves `gather`'s propagate-and-cancel-children behaviour". That was **wrong**. `gather`
+   > does not cancel siblings when a child raises — the Python docs are explicit: "Other awaitables
+   > in the `aws` sequence won't be cancelled and will continue to run." Verified empirically. Only
+   > cancellation of the *outer* await propagates inward; a child raising leaves its siblings
+   > running with their results discarded, and under `run()` the cleanup in `finally` then closes
+   > their connections while they are still in flight.
+   >
+   > The implementation therefore creates explicit tasks, and on any `BaseException` cancels the
+   > pending ones and awaits them out before propagating. `asyncio.TaskGroup` is exactly this and
+   > would replace the block wholesale, but it is 3.11+ (see D1).
 3. **Results keyed off `hosts`, not off `worker_result.host.name`.** `ThreadedRunner` reads the name
    back off the result; `gather` preserves input order, so zipping against `hosts` is equivalent and
    does not depend on the result carrying its host.

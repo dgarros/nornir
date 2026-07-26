@@ -110,7 +110,14 @@ class AsyncRunner:
             # Materialised because aclose_connection mutates _connection_loops as it goes.
             opened_here = [n for n, ref in host._connection_loops.items() if ref() is loop]
             for name in opened_here:
-                await host.aclose_connection(name)
+                try:
+                    await host.aclose_connection(name)
+                except Exception:
+                    # Isolated per connection: this runs in a `finally`, so a raise here would
+                    # abandon every host still to be closed *and* replace the run's own result
+                    # or exception with a cleanup failure. Nothing about a close going wrong
+                    # outranks what the run itself came back with.
+                    logger.exception("Host %r: failed to close connection %r", host.name, name)
 
     async def arun(self, task: Task, hosts: List[Host]) -> AggregatedResult:
         # Validated once, here, rather than per host: a sync task cannot be awaited by any
@@ -135,9 +142,23 @@ class AsyncRunner:
             async with sem:
                 return await task.copy().astart(host)
 
-        # No return_exceptions: astart already turns per-host failures into failed Results, and
-        # letting gather propagate keeps cancellation flowing down to the in-flight hosts.
-        host_results = await asyncio.gather(*(run_host(host) for host in hosts))
+        # Explicit tasks, not bare coroutines, because gather does NOT cancel siblings when one
+        # child raises — they keep running with nobody left to collect them, and the caller's
+        # `finally` would close their connections mid-flight. astart already turns every
+        # per-host Exception into a failed Result, so getting here at all means something
+        # escaped it (a raising processor, a BaseException), and the run is over either way.
+        # asyncio.TaskGroup does exactly this, but it is 3.11+ and 3.10 is supported.
+        tasks = [asyncio.ensure_future(run_host(host)) for host in hosts]
+        try:
+            host_results = await asyncio.gather(*tasks)
+        except BaseException:
+            # Also the path taken when the caller cancels the outer `await arun(...)`: gather
+            # cancels the children on its own there, and awaiting them out is what makes the
+            # cancellation actually settle before it propagates.
+            for pending in tasks:
+                pending.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         result = AggregatedResult(task.name)
         # gather preserves input order, so hosts and results line up positionally

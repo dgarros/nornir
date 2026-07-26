@@ -19,7 +19,7 @@ Threads or asyncio?
 -------------------
 Out of the box, Nornir runs your tasks over a pool of threads. For most people that is the right answer and needs no thought at all — it is what the rest of this tutorial uses.
 
-If your work is I/O bound and you want a *lot* of it in flight at once, Nornir can instead run ``async def`` tasks on an asyncio event loop, with no OS thread created per host. You switch to it with a single configuration setting, and nothing else about Nornir changes: the same inventory, the same results, the same processors. See :doc:`../howto/async` when you get there.
+If your work is I/O bound and you want a *lot* of it in flight at once, Nornir can instead run ``async def`` tasks on an asyncio event loop, with no OS thread created per host. That costs you two things: a single configuration setting, **and** writing your tasks as ``async def`` — a plain ``def`` task handed to the async runner is refused outright. Everything around the task is unchanged: the same inventory, the same results, the same processors. See :doc:`../howto/async` when you get there.
 
 How much Python do you need do know?
 ------------------------------------

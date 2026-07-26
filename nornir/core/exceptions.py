@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Callable, Dict
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 if TYPE_CHECKING:
     from nornir.core.connection import Connection
@@ -45,18 +45,46 @@ class ConnectionNotAsync(ConnectionException):
         )
 
 
+class ConnectionNotSync(ConnectionException):
+    """
+    Raised when a connection is requested synchronously but the registered plugin only
+    implements the asynchronous
+    :obj:`nornir.core.plugins.connections.AsyncConnectionPlugin` protocol.
+
+    The mirror image of :obj:`ConnectionNotAsync`.
+    """
+
+    # See ConnectionNotAsync for why the message is built in __str__ rather than passed up.
+    def __str__(self) -> str:
+        return (
+            f"Connection {self.connection!r} is asynchronous: its plugin does not implement "
+            f"'open'/'close'. Use 'await host.aget_connection({self.connection!r}, ...)' and "
+            f"'await host.aclose_connection({self.connection!r})' for this plugin, from an async "
+            f"task run by an async runner."
+        )
+
+
 class ConnectionLoopMismatchError(ConnectionException):
     """
     Raised when a cached async connection is reached from a different event loop than the one it
-    was opened under. Awaiting it there would hang or fail with an opaque ``RuntimeError``.
+    was opened under. Awaiting it here would drive its transport from the wrong loop and hang or
+    fail with an opaque ``RuntimeError``.
     """
 
+    def __init__(self, connection: "Connection", host: Optional[str] = None) -> None:
+        super().__init__(connection)
+        self.host = host
+
     def __str__(self) -> str:
+        where = f"Host {self.host!r}: " if self.host is not None else ""
         return (
-            f"Connection {self.connection!r} was opened under a different event loop and cannot "
-            f"be reused from this one. nr.run() creates and closes a loop per call; to reuse "
-            f"connections across calls, drive them from a single loop you own with "
-            f"'await nr.arun(...)', or reopen the connection in this loop."
+            f"{where}connection {self.connection!r} was opened under a different event loop and "
+            f"cannot be reused from this one. nr.run() creates and closes a loop per call; to "
+            f"reuse connections across calls, drive them from a single loop you own with "
+            f"'await nr.arun(...)'. To discard the stale connection instead, "
+            f"'await host.aclose_connection({self.connection!r})' — from the loop that owns it "
+            f"if that loop is still running. Reopening without closing first raises "
+            f"ConnectionAlreadyOpen, so closing is not optional."
         )
 
 

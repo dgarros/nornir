@@ -153,7 +153,7 @@ or programmatically::
 
     ConnectionPluginRegister.register("my-async-plugin", MyAsyncPlugin)
 
-One registry, one configuration surface. Users select a connection by name and nothing about that changes. :obj:`nornir.core.inventory.Host.aget_connection` checks at runtime that the named plugin actually provides ``aopen``, and raises :obj:`nornir.core.exceptions.ConnectionNotAsync` with a message naming the sync entry point if it does not.
+One registry, one configuration surface. Users select a connection by name and nothing about that changes. :obj:`nornir.core.inventory.Host.aopen_connection` checks at runtime that the named plugin actually provides ``aopen``, and raises :obj:`nornir.core.exceptions.ConnectionNotAsync` with a message naming the sync entry point if it does not. :obj:`nornir.core.inventory.Host.aget_connection` raises the same error when the connection it finds in the cache turns out to be a synchronous one — opened earlier by ``get_connection`` under the same name. The sync path is guarded symmetrically: ``open_connection`` and ``close_connection`` raise :obj:`nornir.core.exceptions.ConnectionNotSync` when the plugin is async-only.
 
 The ``AsyncEcho`` reference
 ___________________________

@@ -109,7 +109,12 @@ class Test:
         assert isinstance(e.value.result[FAILING_HOST][0].exception, CustomException)
 
     def test_concurrency_is_bounded_by_num_workers(self, nornir: Nornir) -> None:
-        """SC-005: never more than num_workers hosts in flight, and every host still runs."""
+        """SC-005: never more than num_workers hosts in flight, and every host still runs.
+
+        Run twice through *one* runner instance: a semaphore built in ``__init__`` instead of
+        per run binds to the first run's loop, and run() closes that loop when it returns. So
+        the second run is what makes "built per run" an invariant rather than a comment.
+        """
         in_flight = peak = 0
 
         async def counted(task: Task) -> Result:
@@ -125,12 +130,16 @@ class Test:
         num_hosts = len(nornir.inventory.hosts)
         assert num_hosts > 2, "the bound is only meaningful with more hosts than workers"
 
-        result = nornir.with_runner(AsyncRunner(num_workers=2)).run(counted)
+        runner = AsyncRunner(num_workers=2)
+        for _ in range(2):
+            in_flight = peak = 0
 
-        # Upper bound is the contract; the lower bound proves the cap is not serialising.
-        assert 1 < peak <= 2
-        assert in_flight == 0
-        assert sorted(result) == sorted(nornir.inventory.hosts)
+            result = nornir.with_runner(runner).run(counted)
+
+            # Upper bound is the contract; the lower bound proves the cap is not serialising.
+            assert 1 < peak <= 2
+            assert in_flight == 0
+            assert sorted(result) == sorted(nornir.inventory.hosts)
 
     def test_default_num_workers_matches_threaded_runner(self) -> None:
         """FR-008: the async default is the threaded default."""
