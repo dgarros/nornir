@@ -288,6 +288,10 @@ defaults-inherited — each run their own connection's implementation.
   implementation, both entry points, reading each of the two coverage-gap messages, the precedence chain,
   **migrating from a hand-written `if host.platform ==` block**, and the loop-thread validation ceiling on
   the async path. Add the fixture config/inventory it needs under `docs/howto/task-library/`.
+  **Also document the preflight-on-a-reused-Nornir subtlety found in chunk 5**: under `on_missing="skip"`,
+  failed hosts land in `data.failed_hosts`, which shrinks a later run's host selection — so calling
+  preflight a second time on the same `Nornir` object walks fewer hosts and the gate is correspondingly
+  weaker. Correct behaviour (preflight walks exactly what would run), but surprising enough to need saying.
   *Ref: FR-023, critique P5/E7.*
 - [ ] **T041** [P] [—] Register the notebook in `docs/index.rst`, and add sanitizer entries to
   `docs/nbval_sanitize.cfg` if any output is non-deterministic.

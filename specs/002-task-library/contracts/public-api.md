@@ -349,6 +349,7 @@ required content of each, and the `CoverageGap` shape.
 | `RunnerPlugin` / `AsyncRunnerPlugin` | unchanged |
 | `ConnectionPlugin` / `AsyncConnectionPlugin` | unchanged |
 | `Processor`, `InventoryPlugin`, `TransformFunction` | unchanged |
+| `SyncTaskOnAsyncRunnerError` | **one additive keyword-only parameter**, `library_task`. Positional arguments and the existing message are unchanged, so every existing raise site and `except` clause keeps working; the parameter only lets `run_task` re-raise with a message naming `arun_task` instead of Nornir's private wrapper (T051). Additive, still MINOR. |
 | `Task`, `Result`, `MultiResult`, `AggregatedResult` | unchanged |
 | `Host` / `Group` / `Defaults` | one new optional attribute; all existing attributes and methods unchanged |
 | `Config` | unchanged |
