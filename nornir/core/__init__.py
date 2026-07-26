@@ -41,16 +41,13 @@ async def aclose_connections_task(task: Task) -> None:
 def _resolve_connection(host: Host, connection: Optional[str]) -> str:
     """
     The connection a library task runs through for one host, by precedence (FR-009): the
-    run-level argument first, then the host's own ``preferred_connection``.
+    run-level argument first, then the host's own ``preferred_connection`` — which
+    ``Host.__getattribute__`` has already resolved through the host's groups and the defaults.
     """
     if connection is not None:
         return connection
 
-    # getattr, not a direct read: ``preferred_connection`` becomes a real inventory attribute in
-    # Phase 6 (T033-T035). Until then Host does not carry it at all, so a direct read would raise
-    # AttributeError instead of falling through to NoConnectionForHost. T035 replaces this with a
-    # direct typed read.
-    preferred = cast("Optional[str]", getattr(host, "preferred_connection", None))
+    preferred = host.preferred_connection
     if preferred is not None:
         return preferred
 

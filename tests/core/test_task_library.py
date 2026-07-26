@@ -37,7 +37,15 @@ from nornir.core.exceptions import (
     TaskLibraryError,
     TaskOutputValidationError,
 )
-from nornir.core.inventory import Defaults, Groups, Host, Hosts, Inventory
+from nornir.core.inventory import (
+    Defaults,
+    Group,
+    Groups,
+    Host,
+    Hosts,
+    Inventory,
+    ParentGroups,
+)
 from nornir.core.plugins.connections import ConnectionPluginRegister
 from nornir.core.plugins.runners import RunnersPluginRegister
 from nornir.core.plugins.tasks import TASKS_PLUGIN_PATH, TaskPluginRegister, TaskRegister
@@ -449,7 +457,7 @@ class TestRunTask:
     def test_a_host_with_no_connection_at_all_says_so(self, nr: Nornir) -> None:
         register_all(sync_get_config)
 
-        # No run-level connection, and no host carries a preferred_connection until Phase 6.
+        # No run-level connection, and no host in this fleet carries a preferred_connection.
         results = nr.run_task(GET_CONFIG, GetConfigInput())
 
         assert set(results.failed_hosts) == set(MIXED_FLEET)
@@ -712,7 +720,7 @@ class TestPreflight:
     def test_a_host_with_no_connection_at_all_is_its_own_kind(self, nr: Nornir) -> None:
         register_all(sync_get_config)
 
-        # No run-level connection, and no host carries a preferred_connection until Phase 6.
+        # No run-level connection, and no host in this fleet carries a preferred_connection.
         with pytest.raises(TaskCoverageError) as e:
             nr.run_task(GET_CONFIG, GetConfigInput(), on_missing="fail_run")
 
@@ -802,3 +810,114 @@ class TestPreflightAndDispatchCannotDisagree:
         assert not results.failed
         assert all(r[0].exception is None for r in results.values())
         assert set(results) == set(COVERED)
+
+
+# ------------------------------------------------------------------------------------------------
+# T039 / US4 — the connection precedence chain
+# ------------------------------------------------------------------------------------------------
+
+
+@implements(GET_CONFIG, platform="ios", connection="conn_a")
+def conn_a_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return GetConfigOutput(config=f"{task.host.name}:conn_a")
+
+
+@implements(GET_CONFIG, platform="ios", connection="conn_b")
+def conn_b_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return GetConfigOutput(config=f"{task.host.name}:conn_b")
+
+
+PREFERENCES = {"own": "conn_b", "from_group": "conn_b", "from_defaults": "conn_a"}
+
+
+@pytest.fixture
+def preferring_nr() -> Nornir:
+    """
+    Three hosts on one platform whose preferred connection comes from a different level each:
+    the host itself, a group, and the defaults.
+    """
+    defaults = Defaults(preferred_connection="conn_a")
+    group = Group(name="prefers_b", preferred_connection="conn_b", defaults=defaults)
+    hosts = Hosts(
+        {
+            "own": Host(
+                name="own", platform="ios", defaults=defaults, preferred_connection="conn_b"
+            ),
+            "from_group": Host(
+                name="from_group",
+                platform="ios",
+                groups=ParentGroups([group]),
+                defaults=defaults,
+            ),
+            "from_defaults": Host(name="from_defaults", platform="ios", defaults=defaults),
+        }
+    )
+    return Nornir(
+        inventory=Inventory(hosts=hosts, groups=Groups({"prefers_b": group}), defaults=defaults),
+        runner=ThreadedRunner(num_workers=len(hosts)),
+        data=GlobalState(),
+    )
+
+
+class TestPreferredConnection:
+    """T039 / US4 acceptance 1-4 / FR-009."""
+
+    def test_each_host_runs_its_own_resolved_connection(self, preferring_nr: Nornir) -> None:
+        """US4 acceptance 1 and 2: declared on the host, on a group, or on the defaults."""
+        register_all(conn_a_get_config, conn_b_get_config)
+
+        results = preferring_nr.run_task(GET_CONFIG, GetConfigInput())
+
+        assert not results.failed
+        assert {name: r[0].result.config for name, r in results.items()} == {
+            name: f"{name}:{connection}" for name, connection in PREFERENCES.items()
+        }
+
+    def test_a_run_level_connection_overrides_every_host_preference(
+        self, preferring_nr: Nornir
+    ) -> None:
+        """US4 acceptance 3."""
+        register_all(conn_a_get_config, conn_b_get_config)
+
+        results = preferring_nr.run_task(GET_CONFIG, GetConfigInput(), connection="conn_a")
+
+        assert not results.failed
+        assert {name: r[0].result.config for name, r in results.items()} == {
+            name: f"{name}:conn_a" for name in PREFERENCES
+        }
+
+    def test_a_host_with_no_preference_anywhere_fails_with_no_connection_for_host(self) -> None:
+        """
+        US4 acceptance 4. Nothing declares a preference at any of the three levels, so this is the
+        graceful per-host failure rather than an AttributeError from reading the attribute.
+        """
+        register_all(conn_a_get_config)
+        defaults = Defaults()
+        group = Group(name="silent", defaults=defaults)
+        host = Host(name="no-pref", platform="ios", groups=ParentGroups([group]), defaults=defaults)
+        nr = Nornir(
+            inventory=Inventory(
+                hosts=Hosts({"no-pref": host}),
+                groups=Groups({"silent": group}),
+                defaults=defaults,
+            ),
+            runner=ThreadedRunner(num_workers=1),
+            data=GlobalState(),
+        )
+
+        results = nr.run_task(GET_CONFIG, GetConfigInput())
+
+        assert isinstance(results["no-pref"][0].exception, NoConnectionForHost)
+
+    def test_preflight_sees_the_same_preferences_dispatch_does(self, preferring_nr: Nornir) -> None:
+        """
+        ``fail_run`` walks the same ``_resolve_connection``, so registering only one of the two
+        connections must gate exactly the hosts that prefer the other one.
+        """
+        register_all(conn_a_get_config)  # ios/conn_a only
+
+        with pytest.raises(TaskCoverageError) as e:
+            preferring_nr.run_task(GET_CONFIG, GetConfigInput(), on_missing="fail_run")
+
+        assert set(e.value.uncovered) == {"own", "from_group"}
+        assert {gap.connection for gap in e.value.uncovered.values()} == {"conn_b"}

@@ -252,28 +252,28 @@ precedence chain.
 **Independent test**: hosts with differing `preferred_connection` — direct, group-inherited,
 defaults-inherited — each run their own connection's implementation.
 
-- [ ] **T033** [US4] Add `preferred_connection: Optional[str] = None` to `InventoryElement`
+- [X] **T033** [US4] Add `preferred_connection: Optional[str] = None` to `InventoryElement`
   (`__slots__`, `__init__`, `schema()`, `dict()`) in `nornir/core/inventory.py`, covering both `Host` and
   `Group`. **Not on `BaseAttributes`** — `ConnectionOptions` inherits from it, where a preferred connection
   is meaningless. *Ref: FR-013, data-model §7.*
-- [ ] **T034** [US4] Add the same to `Defaults`, **appending the parameter after `connection_options`**.
+- [X] **T034** [US4] Add the same to `Defaults`, **appending the parameter after `connection_options`**.
   `Host.__init__` constructs its fallback `Defaults` with **seven positional arguments** —
   `Defaults(None, None, None, None, None, None, None)` — so inserting anywhere earlier silently
   mis-assigns them. *Ref: research D12, plan → Risks.*
-- [ ] **T035** [US4] Add `"preferred_connection"` to the inheritable-name tuple in
+- [X] **T035** [US4] Add `"preferred_connection"` to the inheritable-name tuple in
   `Host.__getattribute__`. Inheritance host → groups → defaults then comes free from the existing
   machinery — no new resolution code. Then simplify T013's `getattr(host, "preferred_connection", None)`
   to a direct typed read, now that the attribute exists, and drop its Phase 6 comment. *Ref: FR-013.*
-- [ ] **T036** [US4] Read `preferred_connection` in `_get_inventory_element` and `_get_defaults` in
+- [X] **T036** [US4] Read `preferred_connection` in `_get_inventory_element` and `_get_defaults` in
   `nornir/plugins/inventory/simple.py`. Existing inventory files stay valid unchanged.
-- [ ] **T037** [P] [US4] Test the positional-argument trap directly: construct a bare `Host`, assert
+- [X] **T037** [P] [US4] Test the positional-argument trap directly: construct a bare `Host`, assert
   `preferred_connection is None` **and** that `hostname`, `port`, `username`, `password`, `platform`,
   `data` and `connection_options` on its defaults are unshifted. This is the test that catches T034 being
   done wrong. *Ref: research D12.*
-- [ ] **T038** [P] [US4] Tests in `tests/core/test_inventory.py`: inheritance from host, group and
+- [X] **T038** [P] [US4] Tests in `tests/core/test_inventory.py`: inheritance from host, group and
   defaults; `dict()` / `schema()` round-trip; a `SimpleInventory` YAML fixture in `tests/inventory_data/`
   carrying the attribute at all three levels; an inventory without it behaves exactly as before.
-- [ ] **T039** [P] [US4] Tests for the full precedence chain: each host runs its own resolved connection's
+- [X] **T039** [P] [US4] Tests for the full precedence chain: each host runs its own resolved connection's
   implementation; a run-level `connection=` overrides every host's preference; a host with none anywhere
   fails with `NoConnectionForHost`. *Ref: US4 acceptance 1–5, FR-009.*
 

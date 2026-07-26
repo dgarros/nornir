@@ -1,0 +1,17 @@
+---
+# Fixture for preferred_connection (FR-013). A directory of its own so the shared
+# tests/inventory_data files stay exactly as every other test expects them.
+host_own:
+    hostname: localhost
+    platform: eos
+    preferred_connection: netmiko
+    groups:
+        - group_with_pref
+host_from_group:
+    hostname: localhost
+    platform: eos
+    groups:
+        - group_with_pref
+host_from_defaults:
+    hostname: localhost
+    platform: eos
