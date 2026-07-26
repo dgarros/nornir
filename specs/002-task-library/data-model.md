@@ -43,9 +43,13 @@ class TaskDefinition(Generic[InputT, OutputT]):
 | `input_model` | `Type[InputT]` | Checked with `isinstance` against the `params` instance the caller passes (FR-007). Core never constructs it — the caller does, so field validation happens at the caller's own line. |
 | `output_model` | `Type[OutputT]` | Checked with `isinstance` against what an implementation returns (FR-010, research D6). |
 
-**Generic on purpose.** `TaskDefinition[GetConfigInput, GetConfigOutput]` is what lets `run_task` be typed
-so a call site keeps the output type instead of receiving `Any`. Losing this would forfeit half the
-feature's value — "typed on both ends" is user story 2 in the PRD.
+**Generic on purpose, but asymmetrically.** `InputT` is a static guarantee:
+`TaskDefinition[GetConfigInput, GetConfigOutput]` handed to `run_task` is what makes mypy check the `params`
+argument at the call site. `OutputT` is a runtime one: it types `output_model`, which is what core
+`isinstance`-checks each payload against (FR-010). It does **not** reach the return type — the return is a
+plain `AggregatedResult` (clarification D1) and `Result.result` is `Any` to a type checker. "Typed on both
+ends", as the PRD's user story 2 puts it, means *checked* on both ends: statically on the input, at runtime
+on the output. See `contracts/public-api.md` §3 for the promise stated in full.
 
 **What a model must provide** (research D5) — core requires exactly two capabilities and imports no model
 library:

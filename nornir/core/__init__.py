@@ -391,7 +391,11 @@ class Nornir:
 
     def run_task(
         self,
-        task: Union[str, TaskDefinition[InputT, OutputT]],
+        # ``[InputT, Any]``, not ``[InputT, OutputT]``: the payload type has nowhere to flow to —
+        # the return is a plain ``AggregatedResult`` (spec.md clarification D1) — and a type
+        # variable used once binds to nothing, so naming it here would promise typing that the
+        # docstring below has to take back. ``TaskDefinition`` stays generic on both parameters.
+        task: Union[str, TaskDefinition[InputT, Any]],
         params: InputT,
         *,
         connection: Optional[str] = None,
@@ -406,14 +410,23 @@ class Nornir:
         *synchronous* implementation per host from its ``(platform, connection)`` pair.
 
         Colour is decided by this entry point, never sniffed (FR-006): a synchronous per-host task
-        is always what reaches the runner, so an async runner correctly rejects it with
-        :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError` — the caller used the wrong entry
-        point.
+        is always what reaches the runner, so an async runner is the wrong runner for it and it is
+        rejected with :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError` before anything is
+        dispatched — the caller used the wrong entry point.
+
+        **Extent of the static-typing promise.** Passing the
+        :obj:`nornir.core.tasks.TaskDefinition` rather than its name is what lets mypy check
+        ``params`` against the contract's ``input_model`` at the call site. It does *not* type the
+        payload: the return is an ordinary ``AggregatedResult`` and ``Result.result`` is ``Any`` to
+        a type checker either way. The output side is guaranteed at **runtime** instead — every
+        payload is ``isinstance``-checked against ``output_model``, and a host whose implementation
+        returns something else fails with
+        :obj:`nornir.core.exceptions.TaskOutputValidationError` (FR-010).
 
         Arguments:
             task: the registered task name, or the
-              :obj:`nornir.core.tasks.TaskDefinition` itself, which is also what keeps a call
-              site's types
+              :obj:`nornir.core.tasks.TaskDefinition` itself, which is also what makes the
+              ``params`` argument statically checked
             params: an **already-constructed** instance of the task's ``input_model``. One
               instance rather than ``**kwargs`` because this method has keyword parameters of its
               own, which would otherwise make an input field called ``name`` or ``connection``
@@ -436,7 +449,8 @@ class Nornir:
               more selected hosts are uncovered. Raised before any device is contacted, carrying a
               :obj:`nornir.core.exceptions.CoverageGap` per uncovered host
             :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError`: an async runner is configured,
-              so this is the wrong entry point — the message says to await :meth:`arun_task`
+              so this is the wrong entry point — the message says to await :meth:`arun_task`.
+              Raised before anything is dispatched
             :obj:`nornir.core.exceptions.NornirExecutionError`: as :meth:`run` does, when
               raise_on_error applies
 
@@ -444,6 +458,22 @@ class Nornir:
             :obj:`nornir.core.task.AggregatedResult`: results of each execution, each
               ``Result.result`` an instance of the task's ``output_model`` unless that host failed
         """
+        # Before anything is dispatched, mirroring :meth:`arun_task`'s runner check. This entry
+        # point always builds a *synchronous* per-host task, so an async runner cannot run it at
+        # all — and letting its own colour guard fire from inside `runner.run()` would emit a
+        # `task_started` that no `task_completed` ever follows, because `_finalize_run` is never
+        # reached. The message is the one naming `arun_task` rather than nornir's private wrapper,
+        # which the caller has never heard of (SC-012).
+        if hasattr(self.runner, "arun"):
+            # Named from the argument rather than through the registry: this check runs before the
+            # ordinary ones, and a lookup here would answer an unregistered name with the wrong
+            # exception.
+            raise SyncTaskOnAsyncRunnerError(
+                _library_task,
+                self.runner,
+                library_task=task if isinstance(task, str) else task.name,
+            )
+
         definition = self._prepare_task_run(
             task, params, connection, on_missing, on_good, on_failed, is_async=False
         )
@@ -453,26 +483,20 @@ class Nornir:
             on_good,
             on_failed,
             name or definition.name,
+            # Logged in place of the kwargs below: `params` is a user-authored model and is
+            # exactly where a credential or a config payload lives, so the log gets its *type*.
+            {"connection": connection, "params": type(params).__name__},
             definition=definition,
             connection=connection,
             params=params,
         )
-        try:
-            result = self.runner.run(wrapper_task, run_on)
-        except SyncTaskOnAsyncRunnerError as e:
-            # The guard fired on `_library_task`, which is nornir's, not the caller's: its default
-            # message would name a private wrapper and tell them to rewrite it. Re-raised — same
-            # class, so `except SyncTaskOnAsyncRunnerError` still catches it — naming the action
-            # this caller can actually take (SC-012). Only this path is rewritten; nr.run() with a
-            # genuinely-async user task keeps the message that is already right for it.
-            raise SyncTaskOnAsyncRunnerError(
-                _library_task, self.runner, library_task=definition.name
-            ) from e
+        result = self.runner.run(wrapper_task, run_on)
         return self._finalize_run(wrapper_task, result, raise_on_error)
 
     async def arun_task(
         self,
-        task: Union[str, TaskDefinition[InputT, OutputT]],
+        # ``[InputT, Any]`` for the reason spelled out on :meth:`run_task`.
+        task: Union[str, TaskDefinition[InputT, Any]],
         params: InputT,
         *,
         connection: Optional[str] = None,
@@ -493,7 +517,9 @@ class Nornir:
         *is* available — it is not silently bridged, and it does not look like a dispatch miss.
 
         The arguments are identical to :meth:`run_task`'s, which documents them, and so is
-        everything it raises — plus the one below, which is specific to this entry point.
+        everything it raises — plus the one below, which is specific to this entry point. The
+        extent of the static-typing promise is identical too: ``params`` is checked at the call
+        site, the payload is ``Any`` to a type checker and is validated at runtime.
 
         Raises:
             :obj:`nornir.core.exceptions.RunnerNotAsyncError`: if the configured runner has no
@@ -522,6 +548,8 @@ class Nornir:
             on_good,
             on_failed,
             name or definition.name,
+            # The input model's type, never the model — as on run_task.
+            {"connection": connection, "params": type(params).__name__},
             definition=definition,
             connection=connection,
             params=params,
@@ -550,7 +578,7 @@ class Nornir:
 
     def _prepare_task_run(
         self,
-        task: Union[str, "TaskDefinition[InputT, OutputT]"],
+        task: Union[str, "TaskDefinition[InputT, Any]"],
         params: InputT,
         connection: Optional[str],
         on_missing: str,
@@ -558,7 +586,7 @@ class Nornir:
         on_failed: bool,
         *,
         is_async: bool,
-    ) -> "TaskDefinition[InputT, OutputT]":
+    ) -> "TaskDefinition[InputT, Any]":
         """
         Everything :meth:`run_task` and :meth:`arun_task` do before :meth:`_prepare_run`, in the
         order both need it, returning the resolved contract.
@@ -586,9 +614,20 @@ class Nornir:
         on_good: bool,
         on_failed: bool,
         name: Optional[str],
+        log_args: Optional[Dict[str, Any]] = None,
+        /,
         **kwargs: Any,
     ) -> tuple[Task, list[Host]]:
-        """Everything :meth:`run` and :meth:`arun` do before handing over to the runner."""
+        """
+        Everything :meth:`run` and :meth:`arun` do before handing over to the runner.
+
+        ``log_args`` is what the INFO line reports in place of ``kwargs``, for a caller whose
+        kwargs are not safe to write to a log verbatim — :meth:`run_task`'s ``params`` is a
+        user-authored input model, and a task's input is exactly where a credential or a config
+        payload lives. ``None`` keeps :meth:`run`'s long-standing behaviour of logging the kwargs
+        themselves. Positional-only, so a ``nr.run(task, log_args=...)`` kwarg meant for the task
+        still reaches the task.
+        """
         run_task = Task(
             task,
             self,
@@ -606,7 +645,7 @@ class Nornir:
             logger.info(
                 "Running task %r with args %s on %d hosts",
                 run_task.name,
-                kwargs,
+                kwargs if log_args is None else log_args,
                 num_hosts,
             )
         else:

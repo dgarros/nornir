@@ -80,7 +80,10 @@ what removes the ``if host.platform == ...`` ladder from a user's task. The user
 **Contracts and implementations**
 
 - Added ``nornir.core.tasks``: ``TaskDefinition`` (a name, an ``input_model`` and an ``output_model``,
-  generic on both so a call site keeps its output type), the sibling protocols ``TaskImplementation``
+  generic on both — passing the definition rather than the task name is what makes mypy check the
+  ``params`` argument at the call site, while the *output* side is a runtime guarantee: the payload is
+  ``isinstance``-checked against ``output_model``, and ``Result.result`` remains ``Any`` to a type
+  checker), the sibling protocols ``TaskImplementation``
   and ``AsyncTaskImplementation``, and the ``@implements(task, platform=..., connection=...)``
   decorator. Two protocols rather than one carrying both members, for the same reason
   ``ConnectionPlugin``/``AsyncConnectionPlugin`` are siblings: ``typing.Protocol`` has no optional
@@ -88,7 +91,10 @@ what removes the ``if host.platform == ...`` ladder from a user's task. The user
 - ``@implements`` takes **no colour argument**. Colour is derived from the callable at registration
   time, so a decorator typo cannot mis-file an implementation and a declaration cannot disagree with
   the function. The decorator returns the function unchanged, with three identifying attributes
-  attached, so it stays directly callable and directly testable.
+  attached, so it stays directly callable and directly testable. Those attributes hold one value
+  each, so **stacking** ``@implements`` on a single callable raises ``ValueError`` naming both
+  colliding pairs instead of silently keeping only the outermost one: write one function per
+  ``(platform, connection)`` pair, delegating to a shared helper if they share a body.
 - Core requires exactly two capabilities of a model: constructing it rejects invalid data, and
   ``isinstance`` against it is meaningful. ``TypedDict`` satisfies neither and is unsupported.
 
@@ -114,7 +120,14 @@ what removes the ``if host.platform == ...`` ladder from a user's task. The user
   ``failed_hosts`` and ``raise_on_error()`` behave as they always have, and each ``Result.result`` is
   an instance of the contract's ``output_model``.
 - Colour is decided by the entry point and never sniffed: ``run_task`` resolves a synchronous
-  implementation, ``arun_task`` an asynchronous one.
+  implementation, ``arun_task`` an asynchronous one. Each rejects the runner it cannot use *before*
+  anything is dispatched — ``arun_task`` with ``RunnerNotAsyncError`` on a runner that has no
+  ``arun``, ``run_task`` with ``SyncTaskOnAsyncRunnerError`` on one that has, whose message names
+  ``arun_task`` rather than nornir's private wrapper. Nothing runs, and no ``task_started`` hook
+  fires without its ``task_completed``. ``nr.run()``'s own message and behaviour are unchanged.
+- The INFO line that announces a run reports the *type* of the ``params`` model for these two entry
+  points, never its repr: a task's input is exactly where a credential or a config payload lives.
+  ``nr.run()`` still logs its kwargs as it always has.
 - ``on_missing`` selects what an uncovered host does: ``"skip"`` (the default) lets it fail
   individually — the host is *not* omitted from the run — and ``"fail_run"`` aborts before any device
   is contacted. It is validated against those two values and raises ``ValueError`` on anything else

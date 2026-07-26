@@ -60,9 +60,13 @@ class TaskDefinition(Generic[InputT, OutputT]):
             argument against
         output_model: type an implementation must return an instance of
 
-    Generic on purpose: a ``TaskDefinition[GetConfigInput, GetConfigOutput]`` is what lets a
-    :meth:`nornir.core.Nornir.run_task` call site keep its output type instead of receiving
-    ``Any``.
+    Generic on purpose, but the two parameters buy different things. ``InputT`` is a *static*
+    guarantee: a ``TaskDefinition[GetConfigInput, GetConfigOutput]`` handed to
+    :meth:`nornir.core.Nornir.run_task` is what makes mypy check the ``params`` argument at the
+    call site. ``OutputT`` is a *runtime* one: it types ``output_model``, which core
+    ``isinstance``-checks every payload against (FR-010). It does **not** reach the return type —
+    ``run_task`` returns an ordinary ``AggregatedResult`` and ``Result.result`` stays ``Any`` to a
+    type checker, whether the definition was passed or the task was named.
     """
 
     def __init__(self, name: str, input_model: Type[InputT], output_model: Type[OutputT]) -> None:
@@ -144,10 +148,29 @@ def implements(
     registration time by :func:`nornir.core.task.is_async_task`. A declared colour would be a
     second source of truth that can disagree with the function, and the disagreement would only
     surface at device-contact time.
+
+    Raises:
+        ValueError: the callable already carries the identifying attributes. One callable holds
+            exactly one ``(platform, connection)`` identity, so stacking the decorator would
+            keep only the outermost mark and silently drop the rest.
     """
     name = task if isinstance(task, str) else task.name
 
     def decorator(implementation: F) -> F:
+        marked_already = getattr(implementation, "nornir_task_name", None)
+        if marked_already is not None:
+            raise ValueError(
+                f"{getattr(implementation, '__name__', implementation)!r} is already marked as an "
+                f"implementation of {marked_already!r} for platform "
+                f"{getattr(implementation, 'nornir_platform', None)!r} over connection "
+                f"{getattr(implementation, 'nornir_connection', None)!r}, so it cannot also "
+                f"implement {name!r} for platform {platform!r} over connection {connection!r}. "
+                f"The three identifying attributes are a single value each: stacking @implements "
+                f"would keep only the outermost pair and register nothing for the others. Define "
+                f"one function per (platform, connection) pair — they may all delegate to a "
+                f"shared helper."
+            )
+
         # cast rather than three setattr calls or a type: ignore — the attributes are new by
         # definition, so there is nothing on F for mypy to check them against.
         marked = cast("Any", implementation)

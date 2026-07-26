@@ -217,6 +217,26 @@ class TestRegistry:
         with pytest.raises(ValueError, match=r"nornir_task_name.*@implements"):
             register.register(undecorated)
 
+    def test_stacking_implements_on_one_callable_is_rejected(self) -> None:
+        """
+        The three identifying attributes hold one value each, so a second ``@implements`` on the
+        same callable could only overwrite the first: the outermost pair would register and every
+        inner one would vanish without a word. One function per pair, or a shared helper.
+        """
+
+        def impl(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            return GetConfigOutput(config="")  # pragma: no cover - never registered
+
+        marked = implements(GET_CONFIG, platform="eos", connection="dummy")(impl)
+
+        with pytest.raises(ValueError, match=r"already marked.*'eos'.*one function per") as e:
+            implements(GET_CONFIG, platform="ios", connection="dummy")(marked)
+
+        # Both pairs are named, so the author can see which two collided.
+        assert "'ios'" in str(e.value)
+        # The first mark is untouched: the guard raises before it writes anything.
+        assert cast("Any", marked).nornir_platform == "eos"
+
 
 class TestNamespaceIsolation:
     """
@@ -513,6 +533,36 @@ class TestRunTask:
         for expected in ("'rtr-ios-1'", "'get_config'", "sync", "'ios'", "'dummy'"):
             assert expected in resolved[0]
         assert "sync_get_config" in resolved[0]
+
+    def test_the_input_model_never_reaches_the_log(
+        self, nr: Nornir, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """
+        A task's input model is exactly where a credential, a token or a config payload lives, so
+        the INFO line that announces a run reports the model's *type*, never its repr — the same
+        rule ``TaskOutputValidationError`` already follows on the output side.
+        """
+        register_all(sync_get_config)
+
+        nornir_logger = logging.getLogger("nornir")
+        propagate = nornir_logger.propagate
+        nornir_logger.propagate = True
+        try:
+            with caplog.at_level(logging.INFO, logger="nornir.core"):
+                nr.run_task(GET_CONFIG, GetConfigInput(target="s3cret-token"), connection="dummy")
+        finally:
+            nornir_logger.propagate = propagate
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert messages  # the run really was logged, so the assertion below has something to bite
+        assert not any("s3cret-token" in m for m in messages)
+
+        # Still the useful facts: the task, the resolved connection, the input model's type and
+        # the host count.
+        running = [m for m in messages if m.startswith("Running task")]
+        assert len(running) == 1
+        for expected in ("'get_config'", "'dummy'", "GetConfigInput", "3 hosts"):
+            assert expected in running[0]
 
 
 # ------------------------------------------------------------------------------------------------

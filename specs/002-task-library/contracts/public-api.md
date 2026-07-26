@@ -110,8 +110,16 @@ def implements(
     Returns the function unchanged, with nornir_task_name / nornir_platform /
     nornir_connection attached. Colour is NOT an argument — it is derived from the
     function at registration time.
+
+    Raises:
+        ValueError: the callable already carries those attributes (a stacked @implements).
     """
 ```
+
+**One identity per callable.** The three attributes hold one value each, so a second `@implements` on the
+same callable could only overwrite the first — the outermost pair would register and the inner ones would
+vanish silently. It therefore raises `ValueError` naming both colliding pairs. One function per
+`(platform, connection)` pair, delegating to a shared helper if they share a body.
 
 ---
 
@@ -190,7 +198,7 @@ Nornir register.
 ```python
 def run_task(
     self,
-    task: Union[str, TaskDefinition[InputT, OutputT]],
+    task: Union[str, TaskDefinition[InputT, Any]],
     params: InputT,
     *,
     connection: Optional[str] = None,
@@ -215,7 +223,7 @@ def run_task(
 
 async def arun_task(
     self,
-    task: Union[str, TaskDefinition[InputT, OutputT]],
+    task: Union[str, TaskDefinition[InputT, Any]],
     params: InputT,
     *,
     connection: Optional[str] = None,
@@ -270,18 +278,38 @@ any other failed host. Nothing is omitted from the results.
    contacted (FR-012).
 3. Only then does execution proceed through the existing `_prepare_run` → runner → `_finalize_run` path.
 
-**Extent of the static-typing promise, stated honestly.** Generics make the *call site* type-safe: given
-`TaskDefinition[GetConfigInput, GetConfigOutput]`, mypy checks the `params` argument and knows the payload
-type. The *registration* boundary is not statically checked — `TaskRegister.register` accepts
-`Callable[..., Any]`, because expressing "this callable's signature matches that definition's models"
-needs higher-kinded generics Python does not have. An implementation whose signature disagrees with its
-contract is caught at runtime by output validation, not by mypy. Typed call site, validated implementation
-boundary — not typed end to end.
+**Extent of the static-typing promise, stated honestly.** Generics make the call site's *input* type-safe:
+given `TaskDefinition[GetConfigInput, GetConfigOutput]`, mypy binds `InputT` and checks the `params`
+argument. That is where the static promise stops.
 
-**Colour is decided by the entry point, never sniffed** (FR-006). `run_task` always builds a sync wrapper;
-if an async runner is configured, the existing `SyncTaskOnAsyncRunnerError` correctly fires — the caller
-used the wrong entry point. `arun_task` checks for an async runner up front and raises the existing
-`RunnerNotAsyncError`, mirroring `arun`.
+- The **payload is not statically typed**. `run_task` / `arun_task` return a plain `AggregatedResult`
+  (clarification D1 — a bespoke generic result container was rejected), and `Result.result` is `Any`, with
+  or without the definition being passed. `reveal_type(r["h"][0].result)` is `Any` either way. `OutputT`
+  therefore does not appear in the two entry-point signatures at all — they take
+  `Union[str, TaskDefinition[InputT, Any]]`, because a type variable used exactly once binds to nothing
+  and would advertise a promise the signature cannot keep. `TaskDefinition` itself stays generic on both:
+  `output_model` is genuinely `Type[OutputT]`, and it is what the runtime check consumes.
+- The **output is guaranteed at runtime**: every payload is `isinstance`-checked against `output_model`,
+  and a host whose implementation returns anything else fails with `TaskOutputValidationError` (FR-010).
+- The **registration** boundary is not statically checked either — `TaskRegister.register` accepts
+  `Callable[..., Any]`, because expressing "this callable's signature matches that definition's models"
+  needs higher-kinded generics Python does not have.
+
+Statically-checked input, runtime-validated output — not typed end to end.
+
+**Colour is decided by the entry point, never sniffed** (FR-006). `run_task` always builds a sync wrapper,
+so an async runner is the wrong runner for it and it raises the existing `SyncTaskOnAsyncRunnerError` —
+with the message naming `arun_task` rather than nornir's private wrapper. `arun_task` raises the existing
+`RunnerNotAsyncError` on a runner with no `arun`, mirroring `arun`. **Both checks are made before
+`_prepare_run`**, symmetrically: a runner that cannot run the work at all must not produce a
+`task_started` that no `task_completed` follows, and letting the runner's own guard refuse from inside
+`runner.run()` did exactly that. `nr.run()` is untouched and keeps its own message.
+
+**`params` is not written to the log.** The INFO line `_prepare_run` emits reports the task name, the
+run-level connection, the `params` model's **type** and the host count — never the model's repr, because a
+task's input model is exactly where a credential or a config payload lives. This is the same rule
+`TaskOutputValidationError` follows on the output side. `run`/`arun` keep logging their kwargs verbatim, as
+they always have.
 
 **Return value**: an ordinary `AggregatedResult`. Each `Result.result` is an instance of the contract's
 `output_model`, or the `Result` is failed. `failed`, `failed_hosts` and `raise_on_error()` behave exactly

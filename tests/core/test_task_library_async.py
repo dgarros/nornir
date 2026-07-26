@@ -14,7 +14,7 @@ stay plain ``def`` tests.
 import asyncio
 import gc
 import threading
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional, cast
 
 import pytest
 
@@ -26,11 +26,14 @@ from nornir.core.exceptions import (
     ConnectionNotAsync,
     CoverageGap,
     ImplementationColourMismatch,
+    NoConnectionForHost,
     NoImplementationRegistered,
+    PluginNotRegistered,
     RunnerNotAsyncError,
     SyncTaskOnAsyncRunnerError,
     TaskCoverageError,
     TaskLibraryError,
+    TaskOutputValidationError,
 )
 from nornir.core.inventory import Defaults, Groups, Host, Hosts, Inventory
 from nornir.core.plugins.connections import ConnectionPluginRegister
@@ -152,6 +155,74 @@ class TestArunTask:
         assert results.failed
         assert list(results.failed_hosts) == [UNCOVERED]
         assert isinstance(results[UNCOVERED][0].exception, NoImplementationRegistered)
+
+    @pytest.mark.asyncio
+    async def test_an_implementation_returning_the_wrong_type_fails_only_its_own_host(
+        self, nr: Nornir
+    ) -> None:
+        """
+        FR-010 / SC-004 on *this* entry point. The check lives in ``_alibrary_task``, a separate
+        wrapper from the synchronous one, so the sync test of the same rule proves nothing here.
+        """
+
+        @implements(GET_CONFIG, platform="ios", connection="dummy")
+        async def alying_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            await asyncio.sleep(0)
+            return cast("GetConfigOutput", {"config": "hostname super-secret-router"})
+
+        register_all(alying_get_config, async_get_config)
+
+        results = await nr.arun_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        failure = results["rtr-ios-1"][0]
+        assert isinstance(failure.exception, TaskOutputValidationError)
+        assert "GetConfigOutput" in str(failure.exception)
+        assert "dict" in str(failure.exception)
+        # The received *type*, never the received *value* — this message lands in logs.
+        assert "super-secret-router" not in str(failure.exception)
+
+        # Only that host: eos returned the contract's model and completed normally.
+        assert not results["rtr-eos-1"].failed
+        assert isinstance(results["rtr-eos-1"][0].result, GetConfigOutput)
+        assert set(results.failed_hosts) == {"rtr-ios-1", UNCOVERED}
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_task_name_is_rejected_before_dispatch(self, nr: Nornir) -> None:
+        """SC-003 on this entry point: the shared pre-dispatch checks are actually reached."""
+        with pytest.raises(PluginNotRegistered):
+            await nr.arun_task("no_such_task", GetConfigInput(), connection="dummy")
+
+    @pytest.mark.asyncio
+    async def test_params_of_the_wrong_type_is_rejected_before_any_implementation_runs(
+        self, nr: Nornir
+    ) -> None:
+        called: List[str] = []
+
+        @implements(GET_CONFIG, platform="ios", connection="dummy")
+        async def counting_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            await asyncio.sleep(0)
+            called.append(task.host.name)  # pragma: no cover - must never be reached
+            return GetConfigOutput(config="")
+
+        register_all(counting_get_config)
+
+        with pytest.raises(TypeError, match="GetConfigInput"):
+            # The ignore is the point of the test: mypy rejects this call site too — it cannot
+            # reconcile a str with the definition's InputT — and the runtime check is what
+            # protects a caller who has no type checker.
+            await nr.arun_task(GET_CONFIG, "running", connection="dummy")  # type: ignore[misc]
+
+        assert called == []
+
+    @pytest.mark.asyncio
+    async def test_a_host_with_no_connection_at_all_says_so(self, nr: Nornir) -> None:
+        register_all(async_ios_get_config)
+
+        # No run-level connection, and no host in this fleet carries a preferred_connection.
+        results = await nr.arun_task(GET_CONFIG, GetConfigInput())
+
+        assert set(results.failed_hosts) == set(MIXED_FLEET)
+        assert isinstance(results["rtr-ios-1"][0].exception, NoConnectionForHost)
 
     @pytest.mark.asyncio
     async def test_a_sync_only_host_is_a_colour_mismatch_and_fails_alone(
@@ -424,10 +495,26 @@ class TestTheRunnersColourGuardNeverFiresOnNornirsOwnWrapper:
         # The whole point: the caller has never heard of nornir's private wrapper and cannot act
         # on advice to redefine it.
         assert "_library_task" not in message
-        # The original is kept as the cause, so the wrapper's own frame is not lost from the
-        # traceback.
-        assert isinstance(e.value.__cause__, SyncTaskOnAsyncRunnerError)
-        assert "_library_task" in str(e.value.__cause__)
+        # No cause, because there is no earlier exception to chain: this is a pre-check, not a
+        # rewrite of the runner's own refusal. Nothing was dispatched, so no frame is lost.
+        assert e.value.__cause__ is None
+
+    def test_the_wrong_entry_point_emits_no_processor_hooks(self, nr: Nornir) -> None:
+        """
+        The invariant ``_prepare_task_run`` promises, on the one path that used to break it: a bad
+        call never emits a ``task_started`` it will not follow with a ``task_completed``. Letting
+        ``AsyncRunner.arun`` refuse from inside ``runner.run()`` fired ``task_started`` and then
+        never reached ``_finalize_run``, so the pair was orphaned.
+        """
+        register_all(async_ios_get_config)
+        recorder = RecordingProcessor()
+
+        with pytest.raises(SyncTaskOnAsyncRunnerError):
+            nr.with_processors([recorder]).run_task(
+                GET_CONFIG, GetConfigInput(), connection="dummy"
+            )
+
+        assert recorder.events == []
 
     def test_the_plain_run_path_keeps_its_own_message(self, nr: Nornir) -> None:
         """
