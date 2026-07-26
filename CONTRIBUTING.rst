@@ -61,7 +61,7 @@ Contributing to the Nornir core
 
 When you are contributing code to the core of Nornir make sure that the existing tests are passing, and add tests for the code you wrote. Having your tests in place ensures that other won't accidentally break the contributed code in the future.
 
-Before you make any significant code changes to the core, it's recommended that you open a GitHub issue to discuss your ideas.
+For any significant code change to the core, open a GitHub issue so the design can be discussed in the open. Doing it early is recommended — that's when the discussion is most useful — but it isn't a precondition for writing code: prototype freely on a branch, and don't let a missing issue block you. The issue does need to exist before your pull request merges.
 
 Setting up your environment
 ---------------------------

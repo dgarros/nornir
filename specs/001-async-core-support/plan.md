@@ -202,20 +202,32 @@ already live there (`test_serial.py`, `test_threaded.py`). Following the existin
 being right about the directory name — fixing that misnomer is a separate cleanup, not this feature's
 job.
 
-## Pre-implementation gate
+## Pre-merge gates
 
-**A tracking GitHub issue must exist before Phase 1 implementation starts.** The constitution's
-Development Workflow section requires significant core changes to begin as an issue so the design can be
-discussed before code is written, and this feature qualifies on every count. No issue is referenced
-anywhere in these artifacts today.
+**A tracking GitHub issue must exist before the first pull request merges.** Constitution **v1.2.0**
+(2026-07-26) requires significant core changes to have a tracking issue before the PR merges, and
+explicitly states that prototyping on a branch MUST NOT be blocked waiting for one. So this **does not
+gate implementation** — build the thing, then make sure the issue is open before asking for a merge.
+An earlier revision of this plan treated it as a pre-implementation gate; that was correct under v1.0.0
+and is no longer.
 
-The issue is also where the two sign-offs in Complexity Tracking must be obtained:
+Candidate tracker: **#881 "Async Architecture Topics"** — open, opened by maintainer ktbyers, and an
+umbrella design issue explicitly listing sync/async interaction, Runner, Tasks, Error Handling, Tests,
+and Document. Its sub-issue #880 is scoped to async *inventory*, which this spec puts out of scope, so
+the split is consistent with this feature's boundaries. Either confirm #881 as this spec's tracker or
+file a dedicated child issue under it.
+
+The issue is also where the two sign-offs in Complexity Tracking must be obtained, both before merge:
 
 1. Approval for two new in-tree plugins, which Principle II caps and gates on maintainer approval.
 2. Acceptance of the sibling-protocol deviation from the PRD's "optional members on `ConnectionPlugin`"
    wording.
 
-Filing the issue is an outward-facing action and is left to the maintainer; it is a gate, not a task.
+A third item now belongs here too, from the v1.1.0 dependency amendment: **maintainer approval for the
+`pytest-asyncio` dev dependency, recorded in PR #1**. Approval is the gate; no separate dependency PR is
+required.
+
+Filing or confirming the issue is an outward-facing action and is left to the maintainer.
 
 ## Phase sequencing
 

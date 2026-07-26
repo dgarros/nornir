@@ -78,8 +78,12 @@ and were caught only by reading the actual code:
   silently breaking Phase 2's connection reuse on Phase 1's entrypoint (now FR-015).
 
 The third was a constitution violation: no tracking GitHub issue exists, which the Development Workflow
-section requires for significant core changes. Recorded under Dependencies and as a plan gate. It cannot
-be resolved from inside this workflow — filing it is the maintainer's action.
+section then required *before code was written* for significant core changes. Recorded under Dependencies
+and as a plan gate. It cannot be resolved from inside this workflow — filing it is the maintainer's action.
+
+**Update (2026-07-26)**: constitution v1.2.0 moved this gate to pre-*merge* and explicitly stopped it
+blocking prototyping on a branch, so it is no longer a violation at implementation time — it is an
+obligation before the first PR merges. #881 "Async Architecture Topics" is the candidate tracker.
 
 **Requirement count grew from 14 to 17 and success criteria from 8 to 10.** The additions are all
 constraints the source PRD implies but does not state (its edge-case list stops at three items); none

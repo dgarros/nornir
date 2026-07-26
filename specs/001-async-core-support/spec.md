@@ -382,12 +382,15 @@ Decisions taken here that the source PRD left open, and defaults chosen where it
 - `docs/adr/0001-async-support.md` for the full design and the rejected alternatives (a parallel
   `AsyncNornir` class, an async-first facade, `unasync` codegen). **Note**: this ADR is referenced
   by the PRD but is not yet present in the repository.
-- **A tracking GitHub issue, which does not yet exist.** The constitution's Development Workflow
-  section requires that "Significant changes to the core MUST begin as a GitHub issue so the design can
-  be discussed before code is written". This feature qualifies. The issue must be filed and its number
-  recorded here before Phase 1 implementation begins; it is also the right place to obtain the two
-  maintainer sign-offs the plan's Complexity Tracking table calls for (approval for two new in-tree
-  plugins, and the sibling-protocol deviation from the PRD's wording).
+- **A tracking GitHub issue — required before the first pull request merges, not before implementation.**
+  Constitution v1.2.0 (2026-07-26) requires significant core changes to have a tracking issue before the
+  PR merges, and explicitly does not block prototyping on a branch. Candidate: **#881 "Async Architecture
+  Topics"** (open, ktbyers) — a maintainer-opened umbrella design issue covering sync/async interaction,
+  Runner, Tasks, Error Handling, Tests, and Document; its sub-issue #880 covers async *inventory*, which
+  this spec puts out of scope. Either confirm #881 as this spec's tracker or file a dedicated child issue,
+  and record the number here. It is also where the maintainer sign-offs belong: two new in-tree plugins
+  (Constitution II), the sibling-protocol deviation from the PRD's wording, and approval for the
+  `pytest-asyncio` development dependency.
 
 ## Notes on concurrency semantics
 

@@ -112,8 +112,9 @@ for the maintainer", to be answered on the tracking issue that task T001 gates o
    release; unchangeable without a MAJOR.
 3. Whether accepting the PRD constitutes the Principle II approval for two new in-tree plugins.
 
-Plus the two sign-offs above (A2, A3), and the constitutional prerequisite that the tracking GitHub issue
-be filed at all — none of which is an alignment defect.
+Plus the two sign-offs above (A2, A3), and the tracking GitHub issue — which constitution v1.2.0
+(2026-07-26) makes a **pre-merge** obligation rather than a precondition for implementation. None of these
+is an alignment defect.
 
 ---
 

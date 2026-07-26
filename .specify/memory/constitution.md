@@ -1,5 +1,44 @@
 <!--
-Sync Impact Report — v1.1.0 (current)
+Sync Impact Report — v1.2.0 (current)
+=====================================
+Version change: 1.1.0 → 1.2.0
+Bump rationale: MINOR. A second process gate in "Development Workflow" is relaxed on the same
+principle as v1.1.0: the obligation is kept, the point at which it binds is moved to the pull request.
+Not MAJOR — no numbered principle is removed or redefined, and the change is backward-compatible:
+anything compliant under 1.1.0 (issue opened before code) is still compliant under 1.2.0.
+
+Modified sections:
+  Development Workflow → the significant-core-changes gate
+
+  Was: "Significant changes to the core MUST begin as a GitHub issue so the design can be discussed
+        before code is written."
+  Now: a tracking issue MUST exist before the PR *merges*; opening it early is encouraged but is not
+        a precondition for writing code, and prototyping/spiking on a branch MUST NOT be blocked
+        waiting for one.
+
+Rationale for the amendment: "before code is written" inverts how design actually gets settled on a
+project like this. A prototype is frequently what makes a design arguable — requiring the issue first
+forces contributors to describe a design they have not yet tested, or to write code in violation of
+the constitution and backfill the paperwork. Moving the gate to merge keeps the real guarantee (no
+significant core change lands without an open, recorded design discussion) and drops the part that
+only constrained exploration.
+
+Note: this also removes an inconsistency rather than creating one. CONTRIBUTING.rst has always said
+only that opening an issue is "recommended" before significant core changes — the v1.0.0 constitution
+was stricter than the document it was derived from. 1.2.0 closes that gap.
+
+Templates and dependent artifacts propagated:
+  ✅ CONTRIBUTING.rst — line 64 ("recommended") already matches the relaxed rule; wording sharpened
+     to state explicitly that the issue is required before merge.
+  ✅ .specify/templates/ — verified: no references to the issue gate.
+  ✅ specs/001-async-core-support/ — T001 rewritten from a hard blocking gate to a pre-merge gate;
+     plan.md "Pre-implementation gate" retitled and rescoped; spec.md Dependencies updated.
+     Implementation is no longer blocked on the issue.
+
+Deferred TODOs: none.
+
+-----------------------------------------------------------------------------------------------
+Sync Impact Report — v1.1.0 (historical)
 =====================================
 Version change: 1.0.0 → 1.1.0
 Bump rationale: MINOR. The dependency policy in "Quality Gates and Tooling" is materially relaxed:
@@ -203,9 +242,14 @@ in the pull request.
 named for its intent (`feat/`, `fix/`, `docs/`, `chore/`, `refactor/`). Nobody commits directly to
 `develop`, `main`, or a release branch.
 
-Significant changes to the core MUST begin as a GitHub issue so the design can be discussed before
-code is written. Bug reports MUST include reproduction steps; an unreproducible bug cannot be fixed
-or regression-tested, and reproduction is the contributor's responsibility to supply.
+Significant changes to the core MUST have a tracking GitHub issue **before the pull request merges**,
+so the design is discussed and recorded in the open. Opening it early is encouraged — the discussion is
+most useful before the design sets — but it is **not** a precondition for writing code. Prototyping,
+spiking, and exploratory work on a branch MUST NOT be blocked waiting for an issue: the point of a
+branch is to be able to build the thing that makes the design arguable in the first place.
+
+Bug reports MUST include reproduction steps; an unreproducible bug cannot be fixed or
+regression-tested, and reproduction is the contributor's responsibility to supply.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `style:`).
 Every pull request MUST pass the full CI matrix and receive maintainer review before merge.
@@ -235,4 +279,4 @@ principles above. Any deliberate deviation MUST be recorded in the pull request 
 justification and, when it affects design, in the Complexity Tracking table of the feature's
 `plan.md`.
 
-**Version**: 1.1.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-26
+**Version**: 1.2.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-26
