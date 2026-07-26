@@ -1,9 +1,11 @@
+import asyncio
+import functools
 import logging
 from typing import List, Optional
 
 from nornir.core import Nornir
 from nornir.core.exceptions import NornirSubTaskError
-from nornir.core.task import Result, Task
+from nornir.core.task import Result, Task, is_async_task
 
 
 class CustomException(Exception):
@@ -64,6 +66,42 @@ def fail_command_subtask_capture(task: Task, fail_on: Optional[List[str]] = None
     except Exception:
         return "I captured this succcessfully"
     return None
+
+
+async def an_async_task_for_testing(task: Task) -> Result:
+    await asyncio.sleep(0)
+    return Result(host=task.host, stdout=task.host.name)
+
+
+class SyncCallableTask:
+    def __call__(self, task: Task) -> Result:
+        return Result(host=task.host, stdout=task.host.name)
+
+
+class AsyncCallableTask:
+    async def __call__(self, task: Task) -> Result:
+        await asyncio.sleep(0)
+        return Result(host=task.host, stdout=task.host.name)
+
+
+class TestIsAsyncTask:
+    def test_plain_function(self) -> None:
+        assert not is_async_task(a_task_for_testing)
+
+    def test_coroutine_function(self) -> None:
+        assert is_async_task(an_async_task_for_testing)
+
+    def test_partial_of_plain_function(self) -> None:
+        assert not is_async_task(functools.partial(a_task_for_testing, fail_on=[]))
+
+    def test_partial_of_coroutine_function(self) -> None:
+        assert is_async_task(functools.partial(an_async_task_for_testing))
+
+    def test_callable_with_sync_call(self) -> None:
+        assert not is_async_task(SyncCallableTask())
+
+    def test_callable_with_async_call(self) -> None:
+        assert is_async_task(AsyncCallableTask())
 
 
 class Test:

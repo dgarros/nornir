@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Dict
+from typing import TYPE_CHECKING, Any, Callable, Dict
 
 if TYPE_CHECKING:
     from nornir.core.connection import Connection
@@ -91,3 +91,66 @@ class NornirNoValidInventoryError(Exception):
 
 class ConflictingConfigurationWarning(UserWarning):
     pass
+
+
+class NornirAsyncError(Exception):
+    """
+    Superclass for all the exceptions raised by nornir's async support.
+    """
+
+
+class RunnerInEventLoopError(NornirAsyncError):
+    """
+    Raised when the synchronous :meth:`nornir.core.Nornir.run` entry point is called from
+    inside an already running event loop, where it cannot drive a loop of its own.
+    """
+
+    def __init__(self, runner: Any) -> None:
+        super().__init__(
+            f"nr.run() cannot be called from inside a running event loop because "
+            f"{type(runner).__name__} drives its own loop. Use 'await nr.arun(...)' instead."
+        )
+
+
+class SyncTaskOnAsyncRunnerError(NornirAsyncError):
+    """
+    Raised when a regular ``def`` task is submitted to an async runner.
+    """
+
+    def __init__(self, task: Callable[..., Any], runner: Any) -> None:
+        task_name = getattr(task, "__name__", repr(task))
+        super().__init__(
+            f"Task '{task_name}' is a regular function but {type(runner).__name__} only runs "
+            f"'async def' tasks. Define '{task_name}' with 'async def', or run it with a "
+            f"synchronous runner such as ThreadedRunner."
+        )
+
+
+class AsyncTaskOnSyncRunnerError(NornirAsyncError):
+    """
+    Raised when an ``async def`` task is run by a synchronous runner, which would otherwise
+    return an un-awaited coroutine object as the task's result.
+    """
+
+    def __init__(self, task: Callable[..., Any]) -> None:
+        task_name = getattr(task, "__name__", repr(task))
+        super().__init__(
+            f"Task '{task_name}' is an 'async def' coroutine function but it was run by a "
+            f"synchronous runner, which cannot await it. Run it with an async runner, e.g. "
+            f"nr.with_runner(AsyncRunner()).run({task_name}), or define '{task_name}' "
+            f"with 'def' instead."
+        )
+
+
+class RunnerNotAsyncError(NornirAsyncError):
+    """
+    Raised when :meth:`nornir.core.Nornir.arun` is called while the configured runner is a
+    synchronous one.
+    """
+
+    def __init__(self, runner: Any) -> None:
+        super().__init__(
+            f"nr.arun() requires an async runner but the configured runner is "
+            f"{type(runner).__name__}, which is synchronous. Call "
+            f"nr.with_runner(AsyncRunner()) before arun(), or use nr.run() instead."
+        )

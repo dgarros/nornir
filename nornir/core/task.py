@@ -1,3 +1,4 @@
+import inspect
 import logging
 import traceback
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, cast
@@ -12,6 +13,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 DEFAULT_SEVERITY_LEVEL = logging.INFO
+
+
+def is_async_task(fn: Callable[..., Any]) -> bool:
+    """
+    Returns ``True`` if ``fn`` is a coroutine function.
+
+    Tasks may be plain functions, ``functools.partial`` objects (both handled directly by
+    :func:`inspect.iscoroutinefunction`) or arbitrary callable instances, hence the
+    ``__call__`` arm — ``Task`` accepts any ``Callable``, not only functions.
+    """
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__)
 
 
 class Task:
