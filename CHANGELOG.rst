@@ -1,6 +1,70 @@
 Changelog
 ==========
 
+Unreleased
+----------
+
+Async support in the core. The whole of it is **additive and MINOR-eligible**: no existing signature
+changes, no existing behaviour changes, and every current task, processor, inventory plugin and
+connection plugin keeps working untouched — with the single exception noted below. Async is built on
+the standard library, so nornir still has exactly one runtime dependency. The design of record,
+including the rejected alternatives, is ``docs/adr/0001-async-support.md``; the user-facing guide is
+``docs/howto/async.ipynb``.
+
+**Async runner and coroutine-aware tasks**
+
+- Added ``AsyncRunner``, registered in the existing runner entry-point group as ``async``. It runs
+  ``async def`` tasks over the hosts on an asyncio event loop, bounded by an ``asyncio.Semaphore``,
+  and creates no OS thread per host. ``num_workers`` defaults to ``20``, matching ``ThreadedRunner``,
+  so a ported configuration keeps its fan-out; higher concurrency is supported and has to be asked
+  for explicitly. The effective worker count is logged at debug level.
+- Added ``Task.astart`` and ``Task.arun``, the async counterparts of ``Task.start`` and ``Task.run``,
+  sharing the sync path's failure, severity and processor-dispatch semantics rather than copying them.
+- Added the ``NornirAsyncError`` exception family: ``RunnerInEventLoopError``,
+  ``SyncTaskOnAsyncRunnerError``, ``AsyncTaskOnSyncRunnerError`` and ``RunnerNotAsyncError``. Calling
+  the loop-owning ``nr.run()`` from inside a running event loop is refused with an error naming
+  ``arun()`` — never nested, patched or run on a hidden thread.
+- **Behaviour change on the synchronous path.** An ``async def`` task run by a synchronous runner now
+  raises ``AsyncTaskOnSyncRunnerError``. Previously it produced ``Result(result=<coroutine object>)``
+  — a run that reported success with a meaningless result — followed by a stray
+  ``RuntimeWarning: coroutine ... was never awaited`` at some unrelated later point. The only input
+  affected is one that was already broken, so nothing that previously worked changes.
+- ``pytest-asyncio`` added as a development dependency (``asyncio_mode = "strict"``). No new runtime
+  dependency.
+
+**Awaiting a run from your own event loop**
+
+- Added ``Nornir.arun``, the async counterpart of ``Nornir.run``. Same arguments, same
+  ``AggregatedResult``; the difference is that the caller owns the loop, so nornir can be awaited
+  from inside a FastAPI or aiohttp service, a bot, or an async test. A synchronous runner raises
+  ``RunnerNotAsyncError`` rather than an ``AttributeError``.
+- Added ``Nornir.aclose_connections``, the async counterpart of ``Nornir.close_connections``.
+- ``Nornir.close_connections`` is now runner-aware and dispatches an ``async def`` inner task when
+  the configured runner is async. Without this, ``with InitNornir(...) as nr:`` would have raised
+  ``SyncTaskOnAsyncRunnerError`` on exit for every user of the async runner.
+- Added ``AsyncRunnerPlugin``, the protocol an async runner satisfies — a structural superset of
+  ``RunnerPlugin``, so nothing existing is affected.
+
+**Async connections**
+
+- Added the ``AsyncConnectionPlugin`` protocol, a **sibling** of ``ConnectionPlugin`` carrying
+  ``aopen``/``aclose``/``connection``. ``ConnectionPlugin`` is unchanged: adding the async members to
+  it would have made them required for structural conformance and broken every existing synchronous
+  third-party plugin under mypy. A plugin may implement either protocol or both, and both register
+  through the existing ``nornir.plugins.connections`` entry-point group.
+- Added ``Host.aopen_connection``, ``Host.aget_connection``, ``Host.aclose_connection`` and
+  ``Host.aclose_connections``, reusing the existing inventory-resolution code unchanged.
+- Added ``AsyncEcho``, the reference async connection plugin, registered as ``async_echo``. It is a
+  protocol reference built on ``asyncio.open_connection`` with no authentication and no encryption,
+  and must not be used against real devices.
+- Async connections opened under the loop-owning ``nr.run()`` are closed before that loop is torn
+  down, so no cross-loop transport is left cached on the host. Reuse across calls is supported under
+  ``await nr.arun(...)``, where the caller owns the loop. Reaching a cached async connection from a
+  different loop raises ``ConnectionLoopMismatchError`` instead of hanging or failing opaquely.
+  Synchronous connections are untouched and keep caching across runs exactly as before.
+- Added ``ConnectionNotAsync``, raised when a connection is requested asynchronously but the
+  registered plugin is synchronous only.
+
 3.5.0 - January 8 2025
 ----------------------
 

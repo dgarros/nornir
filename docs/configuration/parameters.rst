@@ -28,7 +28,7 @@ __________
    :widths: 15 85
 
    * - **Description**
-     - Plugin to use as Runner. Must be registered
+     - Plugin to use as Runner. Must be registered. The ones included with nornir are ``serial``, ``threaded`` and ``async``
    * - **Type**
      - ``string``
    * - **Default**
@@ -54,6 +54,39 @@ ___________
      - ``False``
    * - **Environment Variable**
      - ``NORNIR_RUNNER_OPTIONS``
+
+Included runners
+________________
+
+Three runners ship with nornir. ``plugin`` picks one by name, and ``options`` is handed to its
+constructor as keyword arguments.
+
+``serial``
+   Runs the task over each host one after the other, with no parallelism at all. Takes no options.
+
+``threaded``
+   The default. Runs the task over the hosts using a pool of threads.
+
+   * ``num_workers`` (``integer``, default ``20``) — size of the thread pool, and therefore the
+     maximum number of hosts executing at the same time.
+
+``async``
+   Runs ``async def`` tasks over the hosts on an asyncio event loop. No OS thread is created per
+   host. Only ``async def`` tasks can be run with it; see :doc:`../howto/async`.
+
+   * ``num_workers`` (``integer``, default ``20``) — maximum number of hosts *in flight* at the
+     same time, enforced with an ``asyncio.Semaphore``. This is not a thread count. The default
+     matches ``threaded`` so that a configuration ported from it keeps the same fan-out, but the
+     cap is there to protect the devices rather than the client — fanning out to hundreds or
+     thousands of hosts is supported and simply has to be asked for explicitly.
+
+For instance::
+
+    ---
+    runner:
+        plugin: async
+        options:
+            num_workers: 100
 
 inventory
 ---------

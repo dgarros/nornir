@@ -257,25 +257,25 @@ requires touching core, the reference is not a usable template.
 
 ### With PR #1 (PRD Phase 1)
 
-- [ ] T069 Write `docs/adr/0001-async-support.md` from `specs/001-async-core-support/research.md`. The source PRD cites this file as the design of record and **it does not exist** (`docs/adr/` holds only `.gitkeep`). It must argue the three rejected alternatives the PRD only names — a parallel `AsyncNornir` class, an async-first facade, and `unasync` codegen — because a future maintainer asking "why not generate the sync code from async?" needs the answer in the repo.
-- [ ] T070 Wire `docs/adr/` into the Sphinx toctree in `docs/index.rst`. Without this, the new page is an orphan document and `make docs` — a required gate — reports it.
-- [ ] T071 [P] Create `docs/howto/async.ipynb` plus fixtures `docs/howto/async/config.yaml` and `docs/howto/async/inventory/hosts.yaml`, following the `handling_connections.ipynb` pattern. Cells must use `asyncio.run(...)` rather than top-level `await`: autoawait inside nbval is fragile, and the notebook stays copy-pasteable into a plain script. **Lead with the high-`num_workers` example**, not the default — the scale benefit is invisible at 20 and that is the feature's headline claim. (research.md D10, critique X1)
-- [ ] T072 [P] Document the async contract in `docs/howto/async.ipynb`: tasks must not block the loop; the escape hatch for wrapping a blocking call; that the runner is uniform per call so mixing async and sync happens across calls, not within one; and that processor hooks must be non-blocking. State the consequence honestly, not just the rule — **every existing third-party processor blocks the loop**, because printing results is what processors do. They keep working; one doing slow I/O throttles an async run. (FR-013, FR-014, critique E3)
-- [ ] T073 [P] List the new howto in `docs/howto/index.rst`.
-- [ ] T074 [P] Cross-reference async from `docs/tutorial/overview.rst` so it is discoverable from where users already are, not only from a new page nobody navigates to. (critique P5)
-- [ ] T075 [P] Document the `async` runner plugin and its `num_workers` option in `docs/configuration/parameters.rst`, alongside `serial` and `threaded`.
-- [ ] T076 [P] Add the PRD Phase 1 entry to `CHANGELOG.rst`, marking it a MINOR-eligible additive change and noting the one sync-path behaviour change from T038.
+- [X] T069 Write `docs/adr/0001-async-support.md` from `specs/001-async-core-support/research.md`. The source PRD cites this file as the design of record and **it does not exist** (`docs/adr/` holds only `.gitkeep`). It must argue the three rejected alternatives the PRD only names — a parallel `AsyncNornir` class, an async-first facade, and `unasync` codegen — because a future maintainer asking "why not generate the sync code from async?" needs the answer in the repo.
+- [X] T070 Wire `docs/adr/` into the Sphinx toctree in `docs/index.rst`. Without this, the new page is an orphan document and `make docs` — a required gate — reports it.
+- [X] T071 [P] Create `docs/howto/async.ipynb` plus fixtures `docs/howto/async/config.yaml` and `docs/howto/async/inventory/hosts.yaml`, following the `handling_connections.ipynb` pattern. Cells must use `asyncio.run(...)` rather than top-level `await`: autoawait inside nbval is fragile, and the notebook stays copy-pasteable into a plain script. **Lead with the high-`num_workers` example**, not the default — the scale benefit is invisible at 20 and that is the feature's headline claim. (research.md D10, critique X1)
+- [X] T072 [P] Document the async contract in `docs/howto/async.ipynb`: tasks must not block the loop; the escape hatch for wrapping a blocking call; that the runner is uniform per call so mixing async and sync happens across calls, not within one; and that processor hooks must be non-blocking. State the consequence honestly, not just the rule — **every existing third-party processor blocks the loop**, because printing results is what processors do. They keep working; one doing slow I/O throttles an async run. (FR-013, FR-014, critique E3)
+- [X] T073 [P] List the new howto in `docs/howto/index.rst`.
+- [X] T074 [P] Cross-reference async from `docs/tutorial/overview.rst` so it is discoverable from where users already are, not only from a new page nobody navigates to. (critique P5)
+- [X] T075 [P] Document the `async` runner plugin and its `num_workers` option in `docs/configuration/parameters.rst`, alongside `serial` and `threaded`.
+- [X] T076 [P] Add the PRD Phase 1 entry to `CHANGELOG.rst`, marking it a MINOR-eligible additive change and noting the one sync-path behaviour change from T038.
 
 ### With PR #2 (PRD Phase 3)
 
-- [ ] T077 [P] Extend `docs/howto/async.ipynb` with the `await nr.arun(...)` embedding example and a FastAPI-handler snippet, and document that `arun` is the supported way to hold connections across calls.
-- [ ] T078 [P] Add the PRD Phase 3 entry to `CHANGELOG.rst`.
+- [X] T077 [P] Extend `docs/howto/async.ipynb` with the `await nr.arun(...)` embedding example and a FastAPI-handler snippet, and document that `arun` is the supported way to hold connections across calls.
+- [X] T078 [P] Add the PRD Phase 3 entry to `CHANGELOG.rst`.
 
 ### With PR #3 (PRD Phase 2)
 
-- [ ] T079 Document the async connection-plugin authoring contract in `docs/plugins/index.rst`: the `AsyncConnectionPlugin` protocol, why it is a sibling rather than optional members on `ConnectionPlugin`, registration through the existing entry-point group, and the `AsyncEcho` reference. Show `Nornir.arun`, `Task.arun`, and `AsyncRunnerPlugin.arun` **side by side** — an author implementing the third is exactly the person who will confuse them, since `Task.arun` takes a task function while the runner's takes a `Task` object. (FR-013, critique E2)
-- [ ] T080 [P] Document the async connection lifetime rule in `docs/howto/async.ipynb`: connections opened under the loop-owning `nr.run()` do not survive it, and reuse across calls requires `arun`. (FR-015)
-- [ ] T081 [P] Add the PRD Phase 2 entry to `CHANGELOG.rst`.
+- [X] T079 Document the async connection-plugin authoring contract in `docs/plugins/index.rst`: the `AsyncConnectionPlugin` protocol, why it is a sibling rather than optional members on `ConnectionPlugin`, registration through the existing entry-point group, and the `AsyncEcho` reference. Show `Nornir.arun`, `Task.arun`, and `AsyncRunnerPlugin.arun` **side by side** — an author implementing the third is exactly the person who will confuse them, since `Task.arun` takes a task function while the runner's takes a `Task` object. (FR-013, critique E2)
+- [X] T080 [P] Document the async connection lifetime rule in `docs/howto/async.ipynb`: connections opened under the loop-owning `nr.run()` do not survive it, and reuse across calls requires `arun`. (FR-015)
+- [X] T081 [P] Add the PRD Phase 2 entry to `CHANGELOG.rst`.
 
 ### Final verification (each PR)
 

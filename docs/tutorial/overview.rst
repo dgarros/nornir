@@ -15,6 +15,12 @@ In some ways, you could compare Nornir to `Flask <https://github.com/pallets/fla
 
 Nornir lets you automate your environment by providing you an interface which does a lot of the heavy lifting.
 
+Threads or asyncio?
+-------------------
+Out of the box, Nornir runs your tasks over a pool of threads. For most people that is the right answer and needs no thought at all — it is what the rest of this tutorial uses.
+
+If your work is I/O bound and you want a *lot* of it in flight at once, Nornir can instead run ``async def`` tasks on an asyncio event loop, with no OS thread created per host. You switch to it with a single configuration setting, and nothing else about Nornir changes: the same inventory, the same results, the same processors. See :doc:`../howto/async` when you get there.
+
 How much Python do you need do know?
 ------------------------------------
 As you write Python code to control Nornir, it's assumed that you are somewhat familiar with Python. But how good do you have to be with Python in order to make use of Nornir? That's actually the topic for the next section *spoiler alert* Not a lot!
