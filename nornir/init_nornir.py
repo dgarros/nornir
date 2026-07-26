@@ -9,6 +9,7 @@ from nornir.core.plugins.inventory import (
     TransformFunctionRegister,
 )
 from nornir.core.plugins.runners import RunnerPlugin, RunnersPluginRegister
+from nornir.core.plugins.tasks import TaskPluginRegister
 from nornir.core.state import GlobalState
 
 
@@ -57,6 +58,9 @@ def InitNornir(
         :obj:`nornir.core.Nornir`: fully instantiated and configured
     """
     ConnectionPluginRegister.auto_register()
+    # Task implementations published by installed packages through `nornir.tasks`. Without this
+    # they would only ever be reachable by registering them by hand (FR-022).
+    TaskPluginRegister.auto_register()
 
     if config_file:
         config = Config.from_file(config_file, **kwargs)

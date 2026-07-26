@@ -33,11 +33,11 @@ Single-package library layout, per plan.md → Project Structure: `nornir/` for 
 - [X] **T001** [—] Add the `nornir.tasks` entry-point group to `pyproject.toml` under
   `[project.entry-points]`. Declares the group only — core registers no implementations of its own
   (Constitution II). *Ref: FR-022, contracts §2.*
-- [ ] **T002** [—] Add `TaskPluginRegister.auto_register()` to `nornir/init_nornir.py`, alongside the four
+- [X] **T002** [—] Add `TaskPluginRegister.auto_register()` to `nornir/init_nornir.py`, alongside the four
   existing `auto_register()` calls. **Without this, FR-022 and SC-007 are false** — an installed
   implementation package would never be discovered. One added line; no signature change.
   *Ref: critique E11, contracts §2.*
-- [ ] **T003** [P] [—] Add a `pytest` fixture in `tests/conftest.py` that calls
+- [X] **T003** [P] [—] Add a `pytest` fixture in `tests/conftest.py` that calls
   `TaskPluginRegister.deregister_all()` before and after any test touching the registry, plus a
   session-scoped test asserting the registry starts empty. The registry is a module-level singleton and
   `auto_register()` runs at `InitNornir` time, so without this, registrations leak between tests **and into
@@ -82,16 +82,16 @@ own, and everything after it depends on all of it.
   single implementation **or a list/tuple** of them, read each one's self-describing attributes, and raise
   `ValueError` naming the missing attribute and `@implements` if any is absent. The entry-point *name* is a
   label used in conflict messages only. *Ref: FR-022, research D4.*
-- [ ] **T010** [P] [—] Tests for the registry in `tests/core/test_task_library.py`: registration and
+- [X] **T010** [P] [—] Tests for the registry in `tests/core/test_task_library.py`: registration and
   lookup; colour derived correctly for `def`, `async def`, `functools.partial`, and a callable instance with
   `async def __call__`; same key + different object → `PluginAlreadyRegistered`; same key + identical object
   → accepted; **same `(name, platform, connection)` in two colours → both registered, not a conflict**;
   unknown task name → `PluginNotRegistered`; missing self-describing attribute → `ValueError`.
-- [ ] **T011** [P] [—] Test that **a task name and a plugin name may coincide** — register a task called
+- [X] **T011** [P] [—] Test that **a task name and a plugin name may coincide** — register a task called
   `threaded` and assert the `threaded` runner still resolves. This test fails if `TaskRegister` is ever
   rebased onto `PluginRegister`, which is exactly the regression it exists to catch. *Ref: research D1,
   plan → Risks.*
-- [ ] **T012** [P] [—] Test `auto_register()` end to end: an implementation published through the
+- [X] **T012** [P] [—] Test `auto_register()` end to end: an implementation published through the
   `nornir.tasks` entry point is reachable after `InitNornir` with **no explicit registration**. Go through
   `auto_register()` rather than `register()`, following the pattern in
   `tests/plugins/connections/test_echo.py`. *Ref: FR-022, SC-007, critique E11.*
