@@ -244,18 +244,34 @@ colours; `is_async_task` would report one answer and the body would do the other
 
 ---
 
-## D11 — Input is validated once, before `_prepare_run`
+## D11 — Input arrives as one model instance, checked once before `_prepare_run`
 
-**Decision**: both entry points validate the input model and resolve the task name **before** building
-the `Task` and before `processors.task_started` fires.
+**Decision**: the caller passes `params` as a single already-constructed input-model instance. Both entry
+points check `isinstance(params, definition.input_model)`, resolve the task name, and validate `on_missing`
+**before** building the `Task` and before `processors.task_started` fires.
 
-**Why**: FR-007 and FR-020 require rejection before any host is dispatched. Validating inside the
-per-host wrapper would run identical validation N times, report a call-level programming error as N
-device failures, and — on the async path — do that CPU work on the loop thread. Doing it once up front
-also means a bad call never emits a `task_started` hook it will not follow with `task_completed`.
+**Why one instance rather than `**params` keyword arguments** (added during the design critique): the
+invocation methods have keyword parameters of their own — `name`, `connection`, `on_missing`,
+`raise_on_error`, `on_good`, `on_failed`. A `**params` form lets those shadow input fields of the same
+name, so a contract with a field called `name` — an entirely ordinary field name for a network
+operation — could never receive a value. The source PRD specified a single `params` argument; the
+`**params` form was a drift, and reverting it removes code rather than adding it.
 
-**Consequence**: `params` reaching the wrapper is an already-validated model instance, so the wrapper does
-no input work at all.
+A pleasant consequence: field-level validation now happens in the *caller's* own code, at the line that
+constructs the model, so the traceback points at the offending argument rather than at a Nornir frame.
+Nornir's own check reduces to confirming the instance is of the declared type.
+
+**Why once, up front**: FR-007, FR-020 and FR-024 require rejection before any host is dispatched.
+Checking inside the per-host wrapper would repeat identical work N times, report a call-level programming
+error as N device failures, and — on the async path — do it on the loop thread. Doing it once also means a
+bad call never emits a `task_started` hook it will not follow with `task_completed`.
+
+**`on_missing` is validated, not merely compared.** An unrecognised value raises rather than falling
+through to the permissive default. This parameter gates change-bearing runs, so `on_missing="fail-run"`
+silently behaving as `"skip"` would be the one failure mode in this feature that fails *open*.
+
+**Consequence**: `params` reaching the wrapper is the caller's own instance, passed straight through. The
+wrapper does no input work at all.
 
 ---
 

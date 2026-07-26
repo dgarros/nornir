@@ -41,6 +41,12 @@ use (research D5).
 an explicit `@pytest.mark.asyncio`). Fake in-repo implementations only — no real devices, consistent with
 how the async reference connection plugin is tested.
 
+**Test isolation is mandatory, not optional.** `TaskPluginRegister` is a module-level singleton and
+`auto_register()` runs at `InitNornir` time, so registrations leak between tests and into the *existing*
+suite unless every test that touches the registry is wrapped in a fixture calling
+`TaskPluginRegister.deregister_all()`. A session-level test asserts the registry starts empty, so leakage
+fails loudly rather than producing a confusing pass.
+
 **Target Platform**: Linux, macOS, Windows — all first-class per Constitution IV.
 
 **Project Type**: Library (single package, `nornir/`).
@@ -118,6 +124,7 @@ nornir/
 │   ├── tasks.py               # NEW — TaskDefinition + the two implementation Protocols
 │   └── plugins/
 │       └── tasks.py           # NEW — TaskRegister + TaskPluginRegister instance
+├── init_nornir.py             # EXTEND — one line: TaskPluginRegister.auto_register()
 └── plugins/
     └── inventory/
         └── simple.py          # EXTEND — read/write preferred_connection
@@ -201,6 +208,9 @@ Full reasoning and rejected alternatives in [research.md](./research.md); this i
 | `TaskRegister` accidentally rebased onto `PluginRegister` later, silently entering the shared namespace. | A test asserts a task name and a plugin name may coincide without conflict — it fails if storage is ever shared (research D1). |
 | Model-agnostic validation reads as "validation is optional". | FR-007/FR-010 are behavioural, and tests assert timing and propagation rather than exception class. Documentation states the two capabilities a model must have. |
 | Reviewers may reject the Pydantic decision. | Confined to FR-019 and D5. Overturning it changes a dependency declaration and the reference model's base class; no other decision depends on it. |
+| Registry registrations leak between tests, or into the existing suite via `InitNornir`'s `auto_register()`. | A `deregister_all()` fixture is required around every registry-touching test, plus a session-level assertion that the registry starts empty (Technical Context above). |
+| `auto_register()` is never wired up, so an installed implementation package is silently invisible and FR-022/SC-007 are quietly false. | `nornir/init_nornir.py` is in the touched-files tree above and has its own task, covered by a test that reaches an entry-point-registered implementation through `InitNornir` with no explicit registration. |
+| Preflight and the run resolve independently and drift, so preflight reports coverage the run does not honour. | One shared `_resolve` function (research D10), plus a test that a host passing preflight never then fails with a coverage error during the run. |
 
 ## Complexity Tracking
 

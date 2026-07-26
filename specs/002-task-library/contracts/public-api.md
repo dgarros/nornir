@@ -48,15 +48,16 @@ class TaskDefinition(Generic[InputT, OutputT]):
 
 | # | Requirement |
 |---|-------------|
-| M1 | `Model(**mapping)` MUST raise when the mapping is invalid. |
-| M2 | `isinstance(value, Model)` MUST be meaningful. |
+| M1 | Constructing the model MUST raise when given invalid data. Core never constructs it — the *caller* does, for input, and the *implementation* does, for output — so this is a requirement on the model's usefulness, not on core's code path. |
+| M2 | `isinstance(value, Model)` MUST be meaningful. This is the check core actually performs, on both ends. |
 
 A standard-library `@dataclass` and a Pydantic `BaseModel` both satisfy these unmodified. `TypedDict` does
 not (no runtime class, fails `isinstance`) and is unsupported.
 
-**Consequence, stated so no one is surprised**: the exception raised by invalid input is the *model's*, not
-Nornir's — `TypeError` from a dataclass, `ValidationError` from Pydantic. Nornir guarantees *when*
-validation happens and that the model's own exception propagates unwrapped, not which class it is.
+**Consequence, stated so no one is surprised**: the exception raised by invalid *field* data is the
+*model's*, not Nornir's — `TypeError` from a dataclass, `ValidationError` from Pydantic — and it is raised
+at the caller's construction site, before Nornir is involved at all. Nornir's own contribution is the
+`isinstance` check on the instance it is handed, which raises `TypeError` naming the expected model.
 
 ### `TaskImplementation` / `AsyncTaskImplementation` — new protocols
 
@@ -165,6 +166,16 @@ my_vendor = "nornir_myvendor.tasks:IMPLEMENTATIONS"
 The entry-point *name* is a human label used in conflict messages. Identity comes from the implementation's
 own attributes, not from this string.
 
+**Where `auto_register()` is called** — `nornir/init_nornir.py`, alongside the four existing calls
+(`InventoryPluginRegister`, `TransformFunctionRegister`, `RunnersPluginRegister`,
+`ConnectionPluginRegister`). Without this wiring FR-022 and SC-007 are unachievable: an installed
+implementation package would never be discovered, and the caller *would* have to register explicitly. This
+is the only change to `init_nornir.py` — one added line, no signature change.
+
+**Registration is a setup-time activity.** Reads during a run are plain dict lookups and safe under the
+threaded runner; mutating the registry while a run is in flight is unsupported, as it is for every existing
+Nornir register.
+
 ---
 
 ## 3. `nornir.core.Nornir` — new members
@@ -173,6 +184,7 @@ own attributes, not from this string.
 def run_task(
     self,
     task: Union[str, TaskDefinition[InputT, OutputT]],
+    params: InputT,
     *,
     connection: Optional[str] = None,
     on_missing: str = "skip",
@@ -180,7 +192,6 @@ def run_task(
     on_good: bool = True,
     on_failed: bool = False,
     name: Optional[str] = None,
-    **params: Any,
 ) -> AggregatedResult:
     """
     Run a registered library task across the inventory, resolving a synchronous
@@ -188,15 +199,17 @@ def run_task(
 
     Raises:
         PluginNotRegistered: the task name is not registered
+        TypeError: params is not an instance of the task's input_model
+        ValueError: on_missing is not one of "skip" | "fail_run"
         TaskCoverageError: on_missing="fail_run" and one or more hosts are uncovered
         NornirExecutionError: as run() does, when raise_on_error applies
-        (the input model's own exception): params do not satisfy the input model
     """
 
 
 async def arun_task(
     self,
     task: Union[str, TaskDefinition[InputT, OutputT]],
+    params: InputT,
     *,
     connection: Optional[str] = None,
     on_missing: str = "skip",
@@ -204,7 +217,6 @@ async def arun_task(
     on_good: bool = True,
     on_failed: bool = False,
     name: Optional[str] = None,
-    **params: Any,
 ) -> AggregatedResult:
     """
     Async counterpart of run_task. Call from inside a running event loop; resolves an
@@ -221,18 +233,43 @@ async def arun_task(
 | Parameter | Meaning |
 |-----------|---------|
 | `task` | registered name, or the `TaskDefinition` itself (which is also how a typed call site keeps its types) |
+| `params` | an **already-constructed instance** of the contract's `input_model` |
 | `connection` | run-level override; highest precedence. `None` → each host's `preferred_connection` |
 | `on_missing` | `"skip"` (default) per-host graceful failure, or `"fail_run"` preflight abort |
 | `raise_on_error`, `on_good`, `on_failed`, `name` | identical in meaning to `run` / `arun` |
-| `**params` | keyword arguments constructed into the contract's `input_model` |
+
+**Why `params` is one instance and not `**kwargs`.** The methods have keyword parameters of their own —
+`name`, `connection`, `on_missing`, `raise_on_error`, `on_good`, `on_failed`. A `**params` form would let
+those shadow input fields of the same name, making an input field called `name` permanently unreachable.
+`name` is an entirely ordinary field name for a network operation, so the collision is not hypothetical. A
+single instance also means field-level validation already happened — at construction, in the caller's own
+code, where the traceback points at the offending line — so Nornir's check reduces to confirming the
+instance is of the declared model.
+
+**`on_missing` is validated, not merely defaulted.** An unrecognised value raises `ValueError` naming the
+accepted values (FR-024). It must never fall through to `"skip"`: this parameter exists to gate
+change-bearing runs, so a typo that silently disabled the gate would be a failure that fails *open*.
+
+**Note on `"skip"`**: the name is inherited from the source PRD and is slightly misleading — an uncovered
+host is **not** skipped. It runs, fails, and appears in `failed_hosts` and in the `AggregatedResult` like
+any other failed host. Nothing is omitted from the results.
 
 **Ordering guarantees**:
 
-1. The task name is resolved and `**params` validated **before** anything else — no `Task` is built, no
-   `task_started` hook fires, no host is dispatched, no device is contacted (FR-007, FR-011, FR-020).
+1. The task name is resolved, `params` type-checked, and `on_missing` validated **before** anything else —
+   no `Task` is built, no `task_started` hook fires, no host is dispatched, no device is contacted (FR-007,
+   FR-020, FR-024).
 2. Under `on_missing="fail_run"`, coverage is checked next; on any gap the call raises and no device is
    contacted (FR-012).
 3. Only then does execution proceed through the existing `_prepare_run` → runner → `_finalize_run` path.
+
+**Extent of the static-typing promise, stated honestly.** Generics make the *call site* type-safe: given
+`TaskDefinition[GetConfigInput, GetConfigOutput]`, mypy checks the `params` argument and knows the payload
+type. The *registration* boundary is not statically checked — `TaskRegister.register` accepts
+`Callable[..., Any]`, because expressing "this callable's signature matches that definition's models"
+needs higher-kinded generics Python does not have. An implementation whose signature disagrees with its
+contract is caught at runtime by output validation, not by mypy. Typed call site, validated implementation
+boundary — not typed end to end.
 
 **Colour is decided by the entry point, never sniffed** (FR-006). `run_task` always builds a sync wrapper;
 if an async runner is configured, the existing `SyncTaskOnAsyncRunnerError` correctly fires — the caller

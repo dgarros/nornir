@@ -88,7 +88,7 @@ from nornir import InitNornir
 
 nr = InitNornir(config_file="config.yaml")          # threaded runner
 
-results = nr.run_task(get_config, connection="napalm", source="running")
+results = nr.run_task(get_config, GetConfigInput(source="running"), connection="napalm")
 
 for host, result in results.items():
     if result.failed:
@@ -101,9 +101,22 @@ for host, result in results.items():
 One call, two platforms, zero `if host.platform == ...`. An ordinary `AggregatedResult` comes back, so
 `results.failed`, `results.failed_hosts` and `results.raise_on_error()` all behave as they always have.
 
-The `junos` host in this inventory has no registered implementation, so it comes back failed with a message
-naming its platform and connection — the `ios` and `eos` hosts still complete. That is the default
-(`on_missing="skip"`).
+Input goes in as **one constructed model instance**, not loose keyword arguments — `run_task` has keyword
+parameters of its own (`name`, `connection`, `on_missing`, ...), and `**kwargs` would make an input field
+called `name` permanently unreachable. It also means `GetConfigInput(source="runnign")` fails on the line
+that wrote the typo, with your model's own error, before Nornir sees it.
+
+The `junos` host in this inventory has no registered implementation, so it comes back failed — with a
+message that names its platform and connection **and lists what is registered for `get_config`**:
+
+```text
+NoImplementationRegistered: host 'rtr-junos-1': no implementation of task 'get_config' for
+(platform='junos', connection='napalm') in any colour. Registered for this task:
+(ios, napalm, sync), (eos, napalm, async).
+```
+
+The `ios` and `eos` hosts still complete. That is the default, `on_missing="skip"` — note that the host is
+*not* skipped: it runs, fails, and appears in `failed_hosts` like any other failed host.
 
 ## 4. Run the same contract from an event loop
 
@@ -114,7 +127,7 @@ from nornir.plugins.runners import AsyncRunner
 
 async def main():
     nr = InitNornir(config_file="config.yaml").with_runner(AsyncRunner(num_workers=50))
-    results = await nr.arun_task(get_config, connection="napalm", source="running")
+    results = await nr.arun_task(get_config, GetConfigInput(source="running"), connection="napalm")
     return results
 
 asyncio.run(main())
@@ -122,6 +135,10 @@ asyncio.run(main())
 
 Same contract, same registry, same result shape. The only difference is the entry point — and the colour it
 requires. Nothing in the calling code branches on colour.
+
+One thing to know before putting a big payload through this path: output validation runs on your event
+loop's thread. A deep output model over a full running config is CPU work that delays other coroutines
+while it happens. Keep output models cheap, or keep large blobs as plain string fields.
 
 ### The failure that matters most
 
@@ -145,7 +162,12 @@ Before applying a change, refuse to start unless every target is covered:
 from nornir.core.exceptions import TaskCoverageError
 
 try:
-    nr.run_task(set_config, connection="napalm", on_missing="fail_run", config=payload)
+    nr.run_task(
+        set_config,
+        SetConfigInput(config=payload),
+        connection="napalm",
+        on_missing="fail_run",
+    )
 except TaskCoverageError as e:
     for host, gap in e.uncovered.items():
         print(f"{host}: {gap.kind} (platform={gap.platform}, connection={gap.connection})")
@@ -155,6 +177,29 @@ except TaskCoverageError as e:
 No device is contacted. Each entry says *why* the host is uncovered — `not_registered`, `wrong_colour` (with
 `gap.available_colour` set), or `no_connection` — so partial coverage is a decision you make rather than a
 surprise you discover halfway through a fleet.
+
+`on_missing` is validated, not just defaulted. `on_missing="fail-run"` raises `ValueError` immediately
+rather than quietly falling back to `"skip"` — a typo on a safety gate must not silently disable the gate.
+
+## 5b. Migrating from hand-written dispatch
+
+If you already have this:
+
+```python
+def get_config(task):
+    if task.host.platform == "ios":
+        return ios_get_config(task)
+    elif task.host.platform == "eos":
+        return eos_get_config(task)
+    raise ValueError(f"unsupported platform {task.host.platform}")
+
+nr.run(get_config)
+```
+
+each arm becomes an implementation. Decorate the existing functions with `@implements(...)` naming their
+platform and connection, define a `TaskDefinition` for the shape they already return, register them, and
+call `nr.run_task(...)`. The `raise ValueError` arm disappears — an uncovered host now produces a failed
+`Result` naming what is registered, instead of taking down the host with a generic error.
 
 ## 6. Let each host bring its own transport
 
@@ -176,7 +221,7 @@ datacenter:
 ```
 
 ```python
-results = nr.run_task(get_config, source="running")     # no connection= argument
+results = nr.run_task(get_config, GetConfigInput(source="running"))   # no connection= argument
 ```
 
 `rtr-ios-1` runs the `(ios, netmiko)` implementation; `rtr-eos-1` inherits `napalm` from its group and runs
@@ -194,9 +239,10 @@ new rules to learn.
 |------|-------------|-----------------|
 | 1 | FR-001, FR-019 | SC-010 |
 | 2 | FR-002, FR-003, FR-022 | SC-007 |
-| 3 | FR-004, FR-007, FR-008, FR-010, FR-011, FR-014, FR-020 | SC-001, SC-003, SC-004, SC-006 |
+| 3 | FR-004, FR-007, FR-008, FR-010, FR-011, FR-014, FR-020, FR-025 | SC-001, SC-003, SC-004, SC-006 |
 | 4 | FR-005, FR-006, FR-011, FR-015, FR-016, FR-017 | SC-002, SC-005, SC-008, SC-009 |
-| 5 | FR-012, FR-018 | SC-006 |
+| 5 | FR-012, FR-018, FR-024 | SC-006 |
+| 5b | FR-023 | SC-001 |
 | 6 | FR-009, FR-013 | SC-001 |
 
 Every snippet above is executable against the fake implementations in `tests/`; the notebook version runs

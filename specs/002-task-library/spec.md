@@ -24,6 +24,11 @@ colours too. A vendor package may ship a sync implementation, an async one, or b
 now has to branch on colour as well as platform, and a caller has no way to know, before running, whether a
 given operation can be driven from the async path at all.
 
+**The cost of not building this** is not that users are blocked — hand-written dispatch works. It is that
+vendor implementations of the same operation cannot be swapped, compared, or validated against one another,
+so the plugin ecosystem has no way to converge on shared operations. This is an interoperability play, not
+a capability gap, and that is the frame in which its cost to the core should be judged.
+
 ## Solution Shape
 
 A task is defined once as a **contract** — a name, an input model, an output model, and a Protocol — and
@@ -198,6 +203,9 @@ is uncovered, and that no device was contacted.
    **Then** the run proceeds exactly as it would with preflight disabled.
 4. **Given** the preflight option is not requested, **When** hosts are uncovered, **Then** the default
    per-host graceful failure of US1 applies and the run is not aborted.
+5. **Given** a misspelled preflight value such as `"fail-run"`, **When** the engineer calls either entry
+   point, **Then** the call raises immediately naming the accepted values — it does **not** fall back to
+   the permissive default and quietly run the change unguarded.
 
 ---
 
@@ -267,6 +275,10 @@ implementation registered for its own resolved connection.
 - **Empty inventory, or a run where every host is uncovered** → completes with an all-failed
   `AggregatedResult` by default; aborts under preflight.
 - **A registered task name that does not exist** → rejected before dispatch, like an unregistered plugin.
+- **An unrecognised value for the preflight option** → raises immediately, naming the accepted values.
+  Never treated as the permissive default (FR-024).
+- **Input passed as something other than an instance of the declared input model** → the whole call is
+  rejected before dispatch, naming the expected model (FR-007).
 
 ## Requirements *(mandatory)*
 
@@ -288,9 +300,13 @@ decisions the PRD left open or that follow from the Clarifications above.
 - **FR-006**: The required colour MUST be determined solely by which entry point the caller used. The
   system MUST NOT infer colour from registry contents, and MUST NOT bridge colours implicitly — no
   loop-driving from the sync path, no thread offload from the async path, no loop nesting.
-- **FR-007**: Input MUST be validated against the task's input model once, before any host is dispatched
-  and before any device is contacted. A validation failure MUST reject the whole call and MUST propagate
-  the model's own exception unwrapped.
+- **FR-007**: The caller MUST pass input as a **single already-constructed input-model instance**, not as
+  loose keyword arguments. The system MUST verify it is an instance of the task's declared input model
+  once, before any host is dispatched and before any device is contacted, and MUST reject the whole call
+  on mismatch. Field-level validation is the model's own, performed at construction, and its exception
+  MUST propagate unwrapped. Loose keyword arguments are rejected as a mechanism because the invocation
+  methods have keyword parameters of their own (`name`, `connection`, `on_missing`, ...) which would
+  shadow any input field of the same name and make it unreachable.
 - **FR-008**: The implementation MUST be resolved per host using `(host.platform, resolved_connection,
   required_colour)`.
 - **FR-009**: Connection MUST be resolved by precedence: explicit run-level argument, then the host's
@@ -300,7 +316,9 @@ decisions the PRD left open or that follow from the Clarifications above.
 - **FR-011**: A host with no matching implementation MUST be reported as a failed result with an
   actionable message, without aborting the run. The message MUST distinguish *nothing registered for
   `(platform, connection)`* from *registered, but only in the other colour*, and in the latter case name
-  the available colour and the corrective action.
+  the available colour and the corrective action. In the former case the message MUST also list the
+  `(platform, connection, colour)` combinations that **are** registered for that task name, so a user can
+  see what is available without introspection tooling.
 - **FR-012**: Users MUST be able to opt into all-or-nothing preflight that aborts before execution if any
   target lacks an implementation in the required colour, contacting no device.
 - **FR-013**: The system MUST support a `preferred_connection` host attribute inherited through groups and
@@ -329,8 +347,15 @@ decisions the PRD left open or that follow from the Clarifications above.
 - **FR-022**: The registry MUST be populated from a new entry-point group, so that installing a vendor
   package makes its implementations available with no change to calling code.
 - **FR-023**: Documentation MUST cover: defining a contract, authoring and registering an implementation
-  in each colour, invoking from both entry points, the connection precedence chain, and how to read each
-  of the two coverage-gap messages.
+  in each colour, invoking from both entry points, the connection precedence chain, how to read each of
+  the two coverage-gap messages, and how to migrate an existing hand-written platform-dispatch block.
+- **FR-024**: The preflight option MUST be validated against its accepted values before anything else
+  happens, and an unrecognised value MUST raise, naming the accepted values. It MUST NOT fall through to
+  the permissive default: a typo on a safety gate that silently disables the gate is the one failure mode
+  in this feature that fails *open*, on a change-bearing run.
+- **FR-025**: Each per-host resolution MUST be recorded at debug level with the task name, host, resolved
+  platform, resolved connection, colour, and the implementation selected — so a user diagnosing a
+  surprising dispatch can see the decision without reading Nornir's source.
 
 ### Key Entities
 
@@ -360,7 +385,9 @@ decisions the PRD left open or that follow from the Clarifications above.
 ### Measurable Outcomes
 
 - **SC-001**: An engineer runs one logical operation across a fleet of two or more platforms in a single
-  call with zero hand-written platform-dispatch branches.
+  call with zero hand-written platform-dispatch branches. *Verified by inspection of the documented
+  walkthrough, not by an automated gate — "absence of a branch a user did not write" is not assertable in
+  a test. SC-002 is the automatable form of the same claim.*
 - **SC-002**: The same call, written once, works from sync code and from inside an event loop with zero
   hand-written colour-dispatch branches in user code. Verified by running one contract and one inventory
   through both entry points and comparing results.
@@ -449,6 +476,14 @@ of the PRD that turned out to be false:
   off-thread, or to keep large payloads as opaque string fields. Task authors are told to keep output
   models cheap to validate. Not solved in v1 because the fix is small once a real workload shows it
   matters, and pre-emptively adding a thread hop costs every caller for a problem no caller has reported.
+- **Registration is a setup-time activity.** Implementations are registered at import or during
+  initialisation, not while a run is in flight. Reads during a run are safe; mutating the registry
+  concurrently with a run is unsupported, exactly as it is for every existing Nornir register.
+- **The trust model for an implementation package is identical to that for a connection plugin.**
+  Installing one puts third-party code in the import path, executed during initialisation, and an
+  implementation receives the host's resolved credentials through the connection it opens. That is not new
+  — it is precisely the existing connection-plugin arrangement — but it is worth stating, because the new
+  entry-point group is a new route into that position.
 - **Two governance gates from the PRD are treated as not applicable**: database/migration change and
   authentication/authorization change. The feature has no datastore and handles no credentials beyond
   what connection plugins already receive.
@@ -470,7 +505,12 @@ of the PRD that turned out to be false:
   (Constitution v1.2.0). This is a significant core change; the issue is also where the two maintainer
   sign-offs belong: the **project-principle departure** (a task registry and contract types living in
   core is a step away from "batteries excluded", even with vendor code staying outside), and the
-  **deviation from the PRD's Pydantic mechanism** recorded in Assumptions.
+  **deviation from the PRD's Pydantic mechanism** recorded in Assumptions. Two further questions raised by
+  the design critique belong there too: **evidence of user demand** (nothing in the PRD or this spec cites
+  an issue, discussion, or in-the-wild example of the hand-written dispatch this replaces — the
+  Principle II argument leans on that demand, so it should be recorded rather than assumed), and the
+  **entry-point group name** — `nornir.tasks` breaks the `nornir.plugins.*` pattern every existing group
+  follows, and the name is frozen once third parties ship against it.
 - **No new runtime dependency**, and none expected (FR-019). Whether any new *development* dependency is
   needed is a planning question; none is anticipated, since `pytest-asyncio` is already present.
 

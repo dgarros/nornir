@@ -40,7 +40,7 @@ class TaskDefinition(Generic[InputT, OutputT]):
 | Field | Type | Notes |
 |-------|------|-------|
 | `name` | `str` | The registry name. Must be non-empty. Free-form; not namespaced by core. |
-| `input_model` | `Type[InputT]` | Constructed from the caller's keyword arguments to validate them (FR-007). |
+| `input_model` | `Type[InputT]` | Checked with `isinstance` against the `params` instance the caller passes (FR-007). Core never constructs it — the caller does, so field validation happens at the caller's own line. |
 | `output_model` | `Type[OutputT]` | Checked with `isinstance` against what an implementation returns (FR-010, research D6). |
 
 **Generic on purpose.** `TaskDefinition[GetConfigInput, GetConfigOutput]` is what lets `run_task` be typed
@@ -50,8 +50,9 @@ feature's value — "typed on both ends" is user story 2 in the PRD.
 **What a model must provide** (research D5) — core requires exactly two capabilities and imports no model
 library:
 
-1. `Model(**mapping)` raises when the mapping is invalid.
-2. `isinstance(value, Model)` is meaningful.
+1. Constructing the model raises when given invalid data. Core never calls the constructor; the caller
+   does for input, the implementation does for output.
+2. `isinstance(value, Model)` is meaningful. This is the check core performs, on both ends.
 
 A stdlib `@dataclass` and a Pydantic `BaseModel` both satisfy these unmodified. `TypedDict` does **not**
 (it is not a runtime class and fails `isinstance`), and is therefore not supported — stated in the
@@ -170,8 +171,13 @@ Per host, in this order. Steps 1–2 are the connection precedence chain (FR-009
 5. if impl is None:
 6.     if registry.has_any_colour(name, host.platform, connection):
 7.          → raise ImplementationColourMismatch
-8.     else → raise NoImplementationRegistered
+8.     else → raise NoImplementationRegistered   (message lists what IS registered)
+9. log.debug(task, host, platform, connection, colour, impl)   # FR-025
 ```
+
+Step 9 exists because the single most useful fact when dispatch surprises someone is *which*
+implementation was chosen, and without it the only way to find out is reading Nornir's source. Mirrors the
+async runner's requirement to log its effective worker count.
 
 `required_colour` comes from the entry point the caller used, never from the registry (FR-006).
 
@@ -207,8 +213,8 @@ async def _alibrary_task(task: Task, *, definition, connection, params) -> Any:
 `_validate_output` raises `TaskOutputValidationError` when `isinstance` fails, which the existing
 `_start_exception` path turns into that host's failed `Result` (FR-010, research D8).
 
-`params` is already a validated model instance by the time the wrapper runs — input validation happened
-once, before dispatch (FR-007, research D11). The wrapper does no input work.
+`params` is the caller's own model instance, type-checked once before dispatch (FR-007, research D11). The
+wrapper does no input work at all, and passes the instance straight through to the implementation.
 
 The wrapper is a plain module-level function with keyword parameters supplied through `Task.params`, so it
 behaves like any other task: `Task.copy()` works, `pdb` steps into the implementation from one frame up,
@@ -241,7 +247,7 @@ feature's SC-008 precedent. Required content:
 
 | Exception | Message must contain |
 |-----------|---------------------|
-| `NoImplementationRegistered` | host name, task name, resolved platform, resolved connection, and that nothing is registered for that combination in **any** colour |
+| `NoImplementationRegistered` | host name, task name, resolved platform, resolved connection, that nothing is registered for that combination in **any** colour, **and the list of `(platform, connection, colour)` triples that ARE registered for this task name** |
 | `ImplementationColourMismatch` | host name, task name, platform, connection, the colour that **is** available, the colour that was needed, and both corrective actions: use the other entry point, or install an implementation of the needed colour |
 | `NoConnectionForHost` | host name, and that neither a run-level `connection` nor an inherited `preferred_connection` was found |
 | `TaskOutputValidationError` | host name, task name, expected output model, actual type received |
@@ -249,6 +255,16 @@ feature's SC-008 precedent. Required content:
 
 The first two must be distinguishable **by class**, not by message text, so SC-005 is assertable without
 string matching.
+
+**`TaskOutputValidationError` names the received *type*, never the received *value*.** An implementation is
+free to put device output in its return value, so echoing the value into an exception message — which lands
+in logs — would leak device configuration on a validation failure. The type alone is what diagnoses the
+bug.
+
+**Listing what is registered** (`NoImplementationRegistered`) is why the registry needs a per-name scan.
+The flat dict of research D3 makes this a filtered `keys()` walk, cheap and only executed on the failure
+path. This is deliberately *not* a public introspection API — discovery tooling is out of scope — but it
+answers, at the moment of confusion, the question that tooling would exist to answer.
 
 ### `TaskCoverageError` payload
 
