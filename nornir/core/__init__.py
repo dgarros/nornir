@@ -1,16 +1,26 @@
 import logging
 import types
-from typing import Any, Callable, Dict, Generator, List, Optional, Type
+from typing import Any, Callable, Dict, Generator, List, Optional, Type, cast
 
 from nornir.core.configuration import Config
-from nornir.core.exceptions import PluginNotRegistered
-from nornir.core.inventory import Inventory
-from nornir.core.plugins.runners import RunnerPlugin
+from nornir.core.exceptions import PluginNotRegistered, RunnerNotAsyncError
+from nornir.core.inventory import Host, Inventory
+from nornir.core.plugins.runners import AsyncRunnerPlugin, RunnerPlugin
 from nornir.core.processor import Processor, Processors
 from nornir.core.state import GlobalState
 from nornir.core.task import AggregatedResult, Task
 
 logger = logging.getLogger(__name__)
+
+
+def close_connections_task(task: Task) -> None:
+    task.host.close_connections()
+
+
+async def aclose_connections_task(task: Task) -> None:
+    # The 'async def' wrapper exists so this task's colour matches the configured runner.
+    # aclose_connections closes sync connections too, so a mixed cache is handled here.
+    await task.host.aclose_connections()
 
 
 class Nornir:
@@ -108,6 +118,61 @@ class Nornir:
         Returns:
             :obj:`nornir.core.task.AggregatedResult`: results of each execution
         """
+        run_task, run_on = self._prepare_run(task, on_good, on_failed, name, **kwargs)
+        result = self.runner.run(run_task, run_on)
+        return self._finalize_run(run_task, result, raise_on_error)
+
+    async def arun(
+        self,
+        task: Callable[..., Any],
+        raise_on_error: Optional[bool] = None,
+        on_good: bool = True,
+        on_failed: bool = False,
+        name: Optional[str] = None,
+        **kwargs: Any,
+    ) -> AggregatedResult:
+        """
+        Async counterpart of :meth:`run`. Call this from inside a running event loop; it
+        awaits the runner's async path instead of driving a loop of its own. Identical to
+        :meth:`run` in every other respect.
+
+        Arguments:
+            task (``callable``): coroutine function that will be run against each device in
+              the inventory
+            raise_on_error (``bool``): Override raise_on_error behavior
+            on_good(``bool``): Whether to run or not this task on hosts marked as good
+            on_failed(``bool``): Whether to run or not this task on hosts marked as failed
+            **kwargs: additional argument to pass to ``task`` when calling it
+
+        Raises:
+            :obj:`nornir.core.exceptions.RunnerNotAsyncError`: if the configured runner has
+              no ``arun`` method
+            :obj:`nornir.core.exceptions.NornirExecutionError`: if at least a task fails
+              and self.config.core.raise_on_error is set to ``True``
+
+        Returns:
+            :obj:`nornir.core.task.AggregatedResult`: results of each execution
+        """
+        # Checked before anything is dispatched — a runner that cannot run this at all
+        # should not have produced a task_started, and an AttributeError on `.arun` would
+        # tell the user nothing about which runner to configure instead.
+        if not hasattr(self.runner, "arun"):
+            raise RunnerNotAsyncError(self.runner)
+        runner = cast("AsyncRunnerPlugin", self.runner)
+
+        run_task, run_on = self._prepare_run(task, on_good, on_failed, name, **kwargs)
+        result = await runner.arun(run_task, run_on)
+        return self._finalize_run(run_task, result, raise_on_error)
+
+    def _prepare_run(
+        self,
+        task: Callable[..., Any],
+        on_good: bool,
+        on_failed: bool,
+        name: Optional[str],
+        **kwargs: Any,
+    ) -> tuple[Task, list[Host]]:
+        """Everything :meth:`run` and :meth:`arun` do before handing over to the runner."""
         run_task = Task(
             task,
             self,
@@ -139,8 +204,15 @@ class Nornir:
         else:
             logger.warning("Task %r has not been run – 0 hosts selected", run_task.name)
 
-        result = self.runner.run(run_task, run_on)
+        return run_task, run_on
 
+    def _finalize_run(
+        self,
+        run_task: Task,
+        result: AggregatedResult,
+        raise_on_error: Optional[bool],
+    ) -> AggregatedResult:
+        """Everything :meth:`run` and :meth:`arun` do once the runner has returned."""
         raise_on_error = (
             raise_on_error if raise_on_error is not None else self.config.core.raise_on_error
         )
@@ -158,10 +230,27 @@ class Nornir:
         return {"data": self.data.dict(), "inventory": self.inventory.dict()}
 
     def close_connections(self, on_good: bool = True, on_failed: bool = False) -> None:
-        def close_connections_task(task: Task) -> None:
-            task.host.close_connections()
+        # The colour rule cuts one way only: it constrains *user* tasks. Nornir's own
+        # internal tasks adapt to the configured runner instead of being rejected by it —
+        # an unconditionally sync inner task here made `with nornir_object:` raise on exit
+        # for every user of an async runner, because the framework's own housekeeping
+        # tripped the guard meant for user mistakes. Any future internal task added to core
+        # must dispatch on runner colour the same way or it will reintroduce that bug.
+        close_task: Callable[[Task], Any] = (
+            aclose_connections_task if hasattr(self.runner, "arun") else close_connections_task
+        )
+        self.run(task=close_task, on_good=on_good, on_failed=on_failed)
 
-        self.run(task=close_connections_task, on_good=on_good, on_failed=on_failed)
+    async def aclose_connections(self, on_good: bool = True, on_failed: bool = False) -> None:
+        """
+        Async counterpart of :meth:`close_connections`. No colour dispatch needed here:
+        :meth:`arun` already rejects a runner without an async path, so the async inner
+        task is always the right one.
+
+        Deliberately no ``__aenter__``/``__aexit__`` to go with it — ``try``/``finally``
+        around ``await nr.aclose_connections()`` covers the same ground.
+        """
+        await self.arun(task=aclose_connections_task, on_good=on_good, on_failed=on_failed)
 
     @property
     def runner(self) -> RunnerPlugin:

@@ -21,4 +21,30 @@ class RunnerPlugin(Protocol):
         raise NotImplementedError("needs to be implemented by the plugin")
 
 
+class AsyncRunnerPlugin(Protocol):
+    """
+    Structural superset of :class:`RunnerPlugin`: anything satisfying this protocol is also a
+    valid ``RunnerPlugin``, which is why ``Nornir._runner`` needs no retyping.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """
+        This method configures the plugin
+        """
+        raise NotImplementedError("needs to be implemented by the plugin")
+
+    def run(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        """
+        Synchronous entrypoint. It owns an event loop, so it must raise
+        :obj:`nornir.core.exceptions.RunnerInEventLoopError` when one is already running.
+        """
+        raise NotImplementedError("needs to be implemented by the plugin")
+
+    async def arun(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        """
+        Asynchronous entrypoint. It assumes a running loop owned by its caller.
+        """
+        raise NotImplementedError("needs to be implemented by the plugin")
+
+
 RunnersPluginRegister: PluginRegister[Type[RunnerPlugin]] = PluginRegister(RUNNERS_PLUGIN_PATH)

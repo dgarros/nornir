@@ -61,7 +61,7 @@ Contributing to the Nornir core
 
 When you are contributing code to the core of Nornir make sure that the existing tests are passing, and add tests for the code you wrote. Having your tests in place ensures that other won't accidentally break the contributed code in the future.
 
-Before you make any significant code changes to the core, it's recommended that you open a GitHub issue to discuss your ideas.
+For any significant code change to the core, open a GitHub issue so the design can be discussed in the open. Doing it early is recommended — that's when the discussion is most useful — but it isn't a precondition for writing code: prototype freely on a branch, and don't let a missing issue block you. The issue does need to exist before your pull request merges.
 
 Setting up your environment
 ---------------------------
@@ -92,8 +92,8 @@ The guidelines to pin dependencies are:
 
 Then, to update them:
 
-1. PRs can't update dependencies, if development or application dependencies need to be updated we will have a dedicated PR
-2. Prior to a release we will update dependencies
+1. Adding, removing or changing a dependency needs maintainer approval, recorded in the PR that makes the change. A dedicated issue or a separate dependency-only PR is not required, so don't block your work waiting for one — if your change genuinely needs a dependency, bring it along in the same PR, keep it to what your code actually requires, and call it out so a maintainer can weigh in.
+2. Prior to a release we will update dependencies. A bulk refresh that isn't tied to a feature should still go in its own PR, so lockfile churn never gets mixed into a behavioural change.
 
 These guidelines are not set in stone and can be changed or broken if there is a compelling reason.
 

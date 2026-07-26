@@ -1,6 +1,83 @@
 <!--
-Sync Impact Report
-==================
+Sync Impact Report — v1.2.0 (current)
+=====================================
+Version change: 1.1.0 → 1.2.0
+Bump rationale: MINOR. A second process gate in "Development Workflow" is relaxed on the same
+principle as v1.1.0: the obligation is kept, the point at which it binds is moved to the pull request.
+Not MAJOR — no numbered principle is removed or redefined, and the change is backward-compatible:
+anything compliant under 1.1.0 (issue opened before code) is still compliant under 1.2.0.
+
+Modified sections:
+  Development Workflow → the significant-core-changes gate
+
+  Was: "Significant changes to the core MUST begin as a GitHub issue so the design can be discussed
+        before code is written."
+  Now: a tracking issue MUST exist before the PR *merges*; opening it early is encouraged but is not
+        a precondition for writing code, and prototyping/spiking on a branch MUST NOT be blocked
+        waiting for one.
+
+Rationale for the amendment: "before code is written" inverts how design actually gets settled on a
+project like this. A prototype is frequently what makes a design arguable — requiring the issue first
+forces contributors to describe a design they have not yet tested, or to write code in violation of
+the constitution and backfill the paperwork. Moving the gate to merge keeps the real guarantee (no
+significant core change lands without an open, recorded design discussion) and drops the part that
+only constrained exploration.
+
+Note: this also removes an inconsistency rather than creating one. CONTRIBUTING.rst has always said
+only that opening an issue is "recommended" before significant core changes — the v1.0.0 constitution
+was stricter than the document it was derived from. 1.2.0 closes that gap.
+
+Templates and dependent artifacts propagated:
+  ✅ CONTRIBUTING.rst — line 64 ("recommended") already matches the relaxed rule; wording sharpened
+     to state explicitly that the issue is required before merge.
+  ✅ .specify/templates/ — verified: no references to the issue gate.
+  ✅ specs/001-async-core-support/ — T001 rewritten from a hard blocking gate to a pre-merge gate;
+     plan.md "Pre-implementation gate" retitled and rescoped; spec.md Dependencies updated.
+     Implementation is no longer blocked on the issue.
+
+Deferred TODOs: none.
+
+-----------------------------------------------------------------------------------------------
+Sync Impact Report — v1.1.0 (historical)
+=====================================
+Version change: 1.0.0 → 1.1.0
+Bump rationale: MINOR. The dependency policy in "Quality Gates and Tooling" is materially relaxed:
+the absolute requirement that dependency updates land in their own dedicated pull request is replaced
+by a maintainer-approval gate. Not MAJOR because no numbered principle is removed or redefined, and
+the change is backward-compatible — nothing that was compliant under 1.0.0 becomes non-compliant.
+Not PATCH because the obligation genuinely changes rather than being reworded.
+
+Modified sections:
+  Quality Gates and Tooling → dependency policy, bullets 3 and 4
+
+  Was: "Dependency updates MUST land in their own dedicated pull request. A feature or fix PR MUST
+        NOT change dependency versions or uv.lock beyond what its own code strictly requires."
+  Now: maintainer approval recorded in the PR is the gate; no dedicated issue or dependency-only PR
+        is required; a feature PR may carry the dependency change its own code needs, limited to
+        what that code requires and called out for review. Bulk pre-release refreshes SHOULD still
+        land separately, preserving the one part of the old rule that has independent value —
+        keeping lockfile churn out of behavioural diffs.
+
+Rationale for the amendment: the old rule forced process overhead into the middle of development.
+A feature that legitimately needs a new dependency had to stop, open a separate PR, and wait for it
+to merge before its own tests could run. The thing actually worth gating on is maintainer judgement
+about whether the dependency belongs at all — not the mechanics of which PR carries it.
+
+Templates and dependent artifacts propagated:
+  ✅ CONTRIBUTING.rst — "Updating dependencies" step 1 rewritten to match; it was the origin of the
+     old rule, and the Governance section requires it be corrected where it conflicts.
+  ✅ .specify/templates/plan-template.md — no dependency-policy gate to update (Constitution Check
+     is a generic slot filled at plan time).
+  ✅ .specify/templates/spec-template.md, tasks-template.md, checklist-template.md — verified: no
+     dependency-policy references.
+  ✅ specs/001-async-core-support/ — plan.md Complexity Tracking and research.md D9 updated; the
+     in-PR pytest-asyncio addition is no longer a deviation under 1.1.0.
+
+Deferred TODOs: none.
+
+-----------------------------------------------------------------------------------------------
+Sync Impact Report — v1.0.0 (historical)
+=====================================
 Version change: (unversioned template) → 1.0.0
 Bump rationale: Initial ratification. The file was still the shipped Spec Kit template with
 all placeholder tokens unfilled; this is the first concrete adoption, so MAJOR = 1.
@@ -147,9 +224,14 @@ Dependency policy:
   exact version when it does not.
 - Development dependencies are unpinned (`*`), except `ruff`, which is pinned exactly so that
   formatting and lint results are reproducible across contributors and CI.
-- Dependency updates MUST land in their own dedicated pull request. A feature or fix PR MUST NOT
-  change dependency versions or `uv.lock` beyond what its own code strictly requires.
-- Dependencies are refreshed deliberately ahead of a release rather than opportunistically.
+- Adding, removing, or changing a dependency requires **maintainer approval**, recorded in the pull
+  request that makes the change. Approval is the gate — a dedicated issue or a separate
+  dependency-only pull request is NOT required, and development MUST NOT be blocked waiting for one.
+  A feature or fix PR MAY carry the dependency change its own code needs, provided the change is
+  limited to what that code actually requires and is called out explicitly for review.
+- Dependencies are refreshed deliberately ahead of a release rather than opportunistically. A bulk
+  refresh unrelated to any feature SHOULD still land on its own, so that a lockfile churn diff is
+  never mixed into a behavioural change.
 
 These pinning rules may be broken for a compelling, stated reason — but the reason MUST be recorded
 in the pull request.
@@ -160,9 +242,14 @@ in the pull request.
 named for its intent (`feat/`, `fix/`, `docs/`, `chore/`, `refactor/`). Nobody commits directly to
 `develop`, `main`, or a release branch.
 
-Significant changes to the core MUST begin as a GitHub issue so the design can be discussed before
-code is written. Bug reports MUST include reproduction steps; an unreproducible bug cannot be fixed
-or regression-tested, and reproduction is the contributor's responsibility to supply.
+Significant changes to the core MUST have a tracking GitHub issue **before the pull request merges**,
+so the design is discussed and recorded in the open. Opening it early is encouraged — the discussion is
+most useful before the design sets — but it is **not** a precondition for writing code. Prototyping,
+spiking, and exploratory work on a branch MUST NOT be blocked waiting for an issue: the point of a
+branch is to be able to build the thing that makes the design arguable in the first place.
+
+Bug reports MUST include reproduction steps; an unreproducible bug cannot be fixed or
+regression-tested, and reproduction is the contributor's responsibility to supply.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `style:`).
 Every pull request MUST pass the full CI matrix and receive maintainer review before merge.
@@ -192,4 +279,4 @@ principles above. Any deliberate deviation MUST be recorded in the pull request 
 justification and, when it affects design, in the Complexity Tracking table of the feature's
 `plan.md`.
 
-**Version**: 1.0.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-25
+**Version**: 1.2.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-26

@@ -1,8 +1,14 @@
+import inspect
 import logging
 import traceback
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, cast
 
-from nornir.core.exceptions import NornirExecutionError, NornirSubTaskError
+from nornir.core.exceptions import (
+    AsyncTaskOnSyncRunnerError,
+    NornirExecutionError,
+    NornirSubTaskError,
+    SyncTaskOnAsyncRunnerError,
+)
 
 if TYPE_CHECKING:
     from nornir.core import Nornir
@@ -12,6 +18,17 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 DEFAULT_SEVERITY_LEVEL = logging.INFO
+
+
+def is_async_task(fn: Callable[..., Any]) -> bool:
+    """
+    Returns ``True`` if ``fn`` is a coroutine function.
+
+    Tasks may be plain functions, ``functools.partial`` objects (both handled directly by
+    :func:`inspect.iscoroutinefunction`) or arbitrary callable instances, hence the
+    ``__call__`` arm — ``Task`` accepts any ``Callable``, not only functions.
+    """
+    return inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(type(fn).__call__)
 
 
 class Task:
@@ -74,51 +91,36 @@ class Task:
     def __repr__(self) -> str:
         return self.name
 
-    def start(self, host: "Host") -> "MultiResult":
-        """
-        Run the task for the given host.
-
-        Arguments:
-            host (:obj:`nornir.core.inventory.Host`): Host we are operating with. Populated right
-              before calling the ``task``
-            nornir(:obj:`nornir.core.Nornir`): Populated right before calling
-              the ``task``
-
-        Returns:
-            host (:obj:`nornir.core.task.MultiResult`): Results of the task and its subtasks
-        """
+    def _start_before(self, host: "Host") -> None:
+        """Bind the host and dispatch the ``started`` processor hook."""
         self.host = host
 
         if self.parent_task is not None:
             self.processors.subtask_instance_started(self, host)
         else:
             self.processors.task_instance_started(self, host)
-        try:
-            logger.debug("Host %r: running task %r", self.host.name, self.name)
-            r = self.task(self, **self.params)
-            if not isinstance(r, Result):
-                r = Result(host=host, result=r)
 
-        except NornirSubTaskError as e:
-            tb = traceback.format_exc()
-            logger.error(
-                "Host %r: task %r failed with traceback:\n%s",
-                self.host.name,
-                self.name,
-                tb,
-            )
-            r = Result(host, exception=e, result=str(e), failed=True)
+    def _start_result(self, r: Any, host: "Host") -> "Result":
+        """Normalize whatever the task function returned into a ``Result``."""
+        if not isinstance(r, Result):
+            return Result(host=host, result=r)
+        return r
 
-        except Exception as e:
-            tb = traceback.format_exc()
-            logger.error(
-                "Host %r: task %r failed with traceback:\n%s",
-                self.host.name,
-                self.name,
-                tb,
-            )
-            r = Result(host, exception=e, result=tb, failed=True)
+    def _start_exception(self, e: Exception, host: "Host") -> "Result":
+        """Log the traceback and turn an exception raised by the task into a failed ``Result``."""
+        tb = traceback.format_exc()
+        logger.error(
+            "Host %r: task %r failed with traceback:\n%s",
+            self.host.name,
+            self.name,
+            tb,
+        )
+        if isinstance(e, NornirSubTaskError):
+            return Result(host, exception=e, result=str(e), failed=True)
+        return Result(host, exception=e, result=tb, failed=True)
 
+    def _start_after(self, r: "Result", host: "Host") -> "MultiResult":
+        """Name the result, default its severity, record it and dispatch the ``completed`` hook."""
         r.name = self.name
 
         if r.severity_level == DEFAULT_SEVERITY_LEVEL:
@@ -135,6 +137,102 @@ class Task:
             self.processors.task_instance_completed(self, host, self.results)
         return self.results
 
+    def start(self, host: "Host") -> "MultiResult":
+        """
+        Run the task for the given host.
+
+        Arguments:
+            host (:obj:`nornir.core.inventory.Host`): Host we are operating with. Populated right
+              before calling the ``task``
+            nornir(:obj:`nornir.core.Nornir`): Populated right before calling
+              the ``task``
+
+        Returns:
+            host (:obj:`nornir.core.task.MultiResult`): Results of the task and its subtasks
+        """
+        self._start_before(host)
+        try:
+            logger.debug("Host %r: running task %r", self.host.name, self.name)
+            r = self.task(self, **self.params)
+        except Exception as e:
+            r = self._start_exception(e, host)
+        else:
+            if inspect.isawaitable(r):
+                # An 'async def' task reaching a synchronous runner used to be wrapped as
+                # Result(result=<coroutine object ...>): the run reported success with a
+                # meaningless result, and Python emitted a bare "coroutine was never
+                # awaited" RuntimeWarning at some unrelated point later. Close the coroutine
+                # so that warning never fires, then raise.
+                #
+                # This is the only behavioural change to the synchronous path in this
+                # feature. The sole affected input is one that was already broken, so
+                # nothing that previously worked is touched.
+                #
+                # Raised here and not inside the try above on purpose: this is the caller's
+                # mistake, not the device's, so it must propagate out of nr.run() rather
+                # than be recorded as a failed Result on every host in turn.
+                #
+                # The variable is named 'r' rather than something more descriptive because
+                # the assignment's source text appears verbatim in a failed task's traceback,
+                # which docs/tutorial notebooks store as expected output. Renaming it breaks
+                # `make nbval`. See docs/nbval_sanitize.cfg.
+                if inspect.iscoroutine(r):
+                    r.close()
+                raise AsyncTaskOnSyncRunnerError(self.task)
+            r = self._start_result(r, host)
+        return self._start_after(r, host)
+
+    async def astart(self, host: "Host") -> "MultiResult":
+        """
+        Async counterpart of :meth:`start`: awaits the task function instead of calling it.
+        Identical in every other respect — it shares the very same helpers.
+
+        Arguments:
+            host (:obj:`nornir.core.inventory.Host`): Host we are operating with. Populated right
+              before calling the ``task``
+
+        Returns:
+            host (:obj:`nornir.core.task.MultiResult`): Results of the task and its subtasks
+        """
+        self._start_before(host)
+        try:
+            logger.debug("Host %r: running task %r", self.host.name, self.name)
+            r = self._start_result(await self.task(self, **self.params), host)
+        except Exception as e:
+            r = self._start_exception(e, host)
+        return self._start_after(r, host)
+
+    def _run_before(self, task: Callable[..., Any], kwargs: Dict[str, Any]) -> "Task":
+        """Build the subtask, inheriting this task's severity level and parentage."""
+        if not self.host:
+            msg = (
+                "You have to call this after setting host and nornir attributes. ",
+                "You probably called this from outside a nested task",
+            )
+            raise Exception(msg)
+
+        if "severity_level" not in kwargs:
+            kwargs["severity_level"] = self.severity_level
+
+        return Task(
+            task,
+            self.nornir,
+            global_dry_run=self.global_dry_run,
+            processors=self.processors,
+            parent_task=self,
+            **kwargs,
+        )
+
+    def _run_after(self, run_task: "Task", r: "MultiResult") -> "MultiResult":
+        """Record the subtask's result and stop the grouped task if it failed."""
+        self.results.append(r[0] if len(r) == 1 else cast("Result", r))
+
+        if r.failed:
+            # Without this we will keep running the grouped task
+            raise NornirSubTaskError(task=run_task, result=r)
+
+        return r
+
     def run(self, task: Callable[..., Any], **kwargs: Any) -> "MultiResult":
         """
         This is a utility method to call a task from within a task. For instance:
@@ -147,32 +245,32 @@ class Task:
 
         This method will ensure the subtask is run only for the host in the current thread.
         """
-        if not self.host:
-            msg = (
-                "You have to call this after setting host and nornir attributes. ",
-                "You probably called this from outside a nested task",
-            )
-            raise Exception(msg)
+        run_task = self._run_before(task, kwargs)
+        return self._run_after(run_task, run_task.start(self.host))
 
-        if "severity_level" not in kwargs:
-            kwargs["severity_level"] = self.severity_level
+    async def arun(self, task: Callable[..., Any], **kwargs: Any) -> "MultiResult":
+        """
+        Async counterpart of :meth:`run`: call an async subtask from within an async task.
 
-        run_task = Task(
-            task,
-            self.nornir,
-            global_dry_run=self.global_dry_run,
-            processors=self.processors,
-            parent_task=self,
-            **kwargs,
-        )
-        r = run_task.start(self.host)
-        self.results.append(r[0] if len(r) == 1 else cast("Result", r))
+            async def grouped_tasks(task):
+                await task.arun(my_first_task)
+                await task.arun(my_second_task)
 
-        if r.failed:
-            # Without this we will keep running the grouped task
-            raise NornirSubTaskError(task=run_task, result=r)
+            nornir.with_runner(AsyncRunner()).run(grouped_tasks)
 
-        return r
+        Raises :obj:`nornir.core.exceptions.NornirSubTaskError` if the subtask failed, exactly
+        as :meth:`run` does, and
+        :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError` if ``task`` is a plain ``def``.
+        """
+        # The mirror of the awaitable check in start(): awaiting a plain function's return value
+        # gives "object Result can't be used in 'await' expression", which names neither the
+        # subtask nor the fix. Checked before the subtask is built so no processor hook fires
+        # for a subtask that never runs.
+        if not is_async_task(task):
+            raise SyncTaskOnAsyncRunnerError(task, self.nornir.runner)
+
+        run_task = self._run_before(task, kwargs)
+        return self._run_after(run_task, await run_task.astart(self.host))
 
     def is_dry_run(self, override: Optional[bool] = None) -> bool:
         """
@@ -221,7 +319,7 @@ class Result:
         self.diff = diff
         self.failed = failed
         self.exception = exception
-        self.name = None
+        self.name: Optional[str] = None
         self.severity_level = severity_level
 
         self.stdout: Optional[str] = None

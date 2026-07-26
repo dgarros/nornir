@@ -1,0 +1,9 @@
+---
+runner:
+    plugin: async
+    options:
+        num_workers: 100
+
+inventory:
+    options:
+        host_file: "async/inventory/hosts.yaml"

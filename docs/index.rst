@@ -61,6 +61,7 @@ Contents
    configuration/index
    plugins/index
    Upgrading <upgrading/index>
+   Design decisions <adr/index>
    Contribute <contributing/index>
    Changelog <changelog/index>
    api/index

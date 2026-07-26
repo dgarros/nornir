@@ -24,15 +24,22 @@ Repository = "https://github.com/nornir-automation/nornir"
 [project.entry-points."nornir.plugins.runners"]
 serial = "nornir.plugins.runners:SerialRunner"
 threaded = "nornir.plugins.runners:ThreadedRunner"
+async = "nornir.plugins.runners:AsyncRunner"
 
 [project.entry-points."nornir.plugins.inventory"]
 SimpleInventory = "nornir.plugins.inventory.simple:SimpleInventory"
+
+[project.entry-points."nornir.plugins.connections"]
+# The reference async connection plugin (FR-006). Read nornir/plugins/connections/echo.py
+# before copying it: protocol reference only, no authentication, no encryption.
+async_echo = "nornir.plugins.connections.echo:AsyncEcho"
 
 [dependency-groups]
 dev = [
     "decorator",
     "nbval>=0.10.0,<0.11",
     "pytest",
+    "pytest-asyncio",
     "pytest-cov",
     "requests-mock",
     "mypy>=1.5.1,<2",
@@ -252,7 +259,9 @@ max-complexity = 10
 max-args = 11
 max-branches = 16
 max-positional-args = 10
-max-public-methods = 22
+# Sized to fit `Host`, which gained aget_connection / aopen_connection / aclose_connection /
+# aclose_connections — four public methods mandated by the async connection contract.
+max-public-methods = 26
 max-returns = 11
 
 [tool.ruff.lint.per-file-ignores]
@@ -309,6 +318,9 @@ max-returns = 11
 filterwarnings = [
     "ignore::nornir.core.exceptions.ConflictingConfigurationWarning",
 ]
+# pytest >=9 reads this native-TOML table, and refuses to run if
+# [tool.pytest.ini_options] also exists, so asyncio_mode lives here.
+asyncio_mode = "strict"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]
