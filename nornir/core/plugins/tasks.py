@@ -23,7 +23,7 @@ for every existing nornir register.
 """
 
 from importlib import metadata
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from nornir.core.exceptions import PluginAlreadyRegistered, PluginNotRegistered
 from nornir.core.task import is_async_task
@@ -138,6 +138,20 @@ class TaskRegister:
         return any(
             (name, platform, connection, is_async) in self._available for is_async in (False, True)
         )
+
+    def registered_for(self, name: str) -> List[Tuple[str, str, bool]]:
+        """
+        The ``(platform, connection, is_async)`` triples registered for one task name.
+
+        This is what lets :obj:`nornir.core.exceptions.NoImplementationRegistered` answer "what
+        *is* available?" at the moment of confusion. Deliberately not a discovery API — it is a
+        per-name scan over the flat dict, executed on the failure path only.
+        """
+        return [
+            (platform, connection, is_async)
+            for (task_name, platform, connection, is_async) in self._available
+            if task_name == name
+        ]
 
     def auto_register(self) -> None:
         """

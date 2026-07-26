@@ -1,16 +1,28 @@
 import logging
 import types
-from typing import Any, Callable, Dict, Generator, List, Optional, Type, cast
+from typing import Any, Callable, Dict, Generator, List, Optional, Type, Union, cast
 
 from nornir.core.configuration import Config
-from nornir.core.exceptions import PluginNotRegistered, RunnerNotAsyncError
+from nornir.core.exceptions import (
+    ImplementationColourMismatch,
+    NoConnectionForHost,
+    NoImplementationRegistered,
+    PluginNotRegistered,
+    RunnerNotAsyncError,
+    TaskOutputValidationError,
+    _colour,
+)
 from nornir.core.inventory import Host, Inventory
 from nornir.core.plugins.runners import AsyncRunnerPlugin, RunnerPlugin
+from nornir.core.plugins.tasks import TaskPluginRegister
 from nornir.core.processor import Processor, Processors
 from nornir.core.state import GlobalState
 from nornir.core.task import AggregatedResult, Task
+from nornir.core.tasks import InputT, OutputT, TaskDefinition
 
 logger = logging.getLogger(__name__)
+
+ON_MISSING_VALUES = ("skip", "fail_run")
 
 
 def close_connections_task(task: Task) -> None:
@@ -21,6 +33,147 @@ async def aclose_connections_task(task: Task) -> None:
     # The 'async def' wrapper exists so this task's colour matches the configured runner.
     # aclose_connections closes sync connections too, so a mixed cache is handled here.
     await task.host.aclose_connections()
+
+
+def _resolve_connection(host: Host, connection: Optional[str]) -> str:
+    """
+    The connection a library task runs through for one host, by precedence (FR-009): the
+    run-level argument first, then the host's own ``preferred_connection``.
+    """
+    if connection is not None:
+        return connection
+
+    # getattr, not a direct read: ``preferred_connection`` becomes a real inventory attribute in
+    # Phase 6 (T033-T035). Until then Host does not carry it at all, so a direct read would raise
+    # AttributeError instead of falling through to NoConnectionForHost. T035 replaces this with a
+    # direct typed read.
+    preferred = cast("Optional[str]", getattr(host, "preferred_connection", None))
+    if preferred is not None:
+        return preferred
+
+    raise NoConnectionForHost(host.name)
+
+
+def _resolve_implementation(
+    host: Host, name: str, connection: str, *, is_async: bool
+) -> Callable[..., Any]:
+    """
+    The implementation of task ``name`` for one host, or the exception that says why there is
+    none (FR-008, FR-011).
+
+    One function, three callers — the sync wrapper, the async wrapper and the ``fail_run``
+    preflight — so a coverage report can never disagree with what dispatch actually does. It
+    raises rather than returning a result object because the wrappers want the exception (research
+    D8) and preflight simply catches it.
+    """
+    platform = host.platform
+    implementation = (
+        None
+        if platform is None
+        else TaskPluginRegister.get_implementation(name, platform, connection, is_async=is_async)
+    )
+
+    if implementation is None:
+        # A host with no platform cannot match any key, so it takes the not-registered branch —
+        # whose message names the missing platform rather than reporting a phantom None one.
+        if platform is not None and TaskPluginRegister.has_any_colour(name, platform, connection):
+            raise ImplementationColourMismatch(host.name, name, platform, connection, is_async)
+        raise NoImplementationRegistered(
+            host.name, name, platform, connection, TaskPluginRegister.registered_for(name)
+        )
+
+    # FR-025: which implementation was chosen is the single most useful fact when dispatch
+    # surprises someone, and without this the only way to find out is reading nornir's source.
+    logger.debug(
+        "Host %r: task %r resolved to the %s implementation %r for platform %r over connection %r",
+        host.name,
+        name,
+        _colour(is_async),
+        implementation,
+        platform,
+        connection,
+    )
+    return implementation
+
+
+def _validate_output(
+    definition: "TaskDefinition[Any, OutputT]", value: Any, host: Host
+) -> OutputT:
+    """
+    Confirm an implementation returned an instance of its contract's ``output_model`` (FR-010).
+
+    An ``isinstance`` check, not a re-construction: the implementation author has the typed data
+    already, so construction belongs where the field names are known (research D6).
+    """
+    if not isinstance(value, definition.output_model):
+        raise TaskOutputValidationError(
+            host.name, definition.name, definition.output_model, type(value)
+        )
+    return value
+
+
+def _library_task(
+    task: Task,
+    *,
+    definition: "TaskDefinition[InputT, OutputT]",
+    connection: Optional[str],
+    params: InputT,
+) -> OutputT:
+    """
+    The synchronous per-host task :meth:`Nornir.run_task` hands to the runner: resolve, call,
+    validate the output, return it.
+
+    A plain module-level ``def`` on purpose (FR-015, research D10) — so ``Task.copy()`` works,
+    ``pdb`` steps into the implementation from one frame up, and a traceback names real user code.
+    Resolution and validation exceptions **propagate**: ``Task.start`` turns them into this host's
+    failed ``Result`` with the processor hooks and failed-host bookkeeping already right.
+    """
+    implementation = _resolve_implementation(
+        task.host,
+        definition.name,
+        _resolve_connection(task.host, connection),
+        is_async=False,
+    )
+    return _validate_output(definition, implementation(task, params), task.host)
+
+
+def _resolve_definition(
+    task: Union[str, "TaskDefinition[InputT, OutputT]"],
+) -> "TaskDefinition[InputT, OutputT]":
+    """The task's contract, whether the caller named it or handed the definition over (FR-020)."""
+    if isinstance(task, TaskDefinition):
+        return task
+    return cast("TaskDefinition[InputT, OutputT]", TaskPluginRegister.get_task(task))
+
+
+def _validate_on_missing(value: str) -> None:
+    """
+    Reject an unrecognised ``on_missing`` (FR-024).
+
+    Never falls through to the permissive default: this parameter exists to gate change-bearing
+    runs, so a typo that silently disabled the gate would be the one failure in this feature that
+    fails *open*.
+    """
+    if value not in ON_MISSING_VALUES:
+        raise ValueError(
+            f"on_missing={value!r} is not recognised. Use 'skip' to let each uncovered host fail "
+            f"individually, or 'fail_run' to abort the run before any device is contacted."
+        )
+
+
+def _validate_params(definition: "TaskDefinition[InputT, Any]", params: InputT) -> None:
+    """
+    Confirm ``params`` is an instance of the contract's ``input_model`` (FR-007).
+
+    Field-level validation already happened in the caller's own code, at the line that constructed
+    the model, so nornir's own check reduces to this (research D11).
+    """
+    if not isinstance(params, definition.input_model):
+        raise TypeError(
+            f"task {definition.name!r} takes its input as an instance of "
+            f"{definition.input_model.__name__!r}, not {type(params).__name__!r}. Construct "
+            f"{definition.input_model.__name__}(...) and pass the instance as 'params'."
+        )
 
 
 class Nornir:
@@ -163,6 +316,85 @@ class Nornir:
         run_task, run_on = self._prepare_run(task, on_good, on_failed, name, **kwargs)
         result = await runner.arun(run_task, run_on)
         return self._finalize_run(run_task, result, raise_on_error)
+
+    def run_task(
+        self,
+        task: Union[str, TaskDefinition[InputT, OutputT]],
+        params: InputT,
+        *,
+        connection: Optional[str] = None,
+        on_missing: str = "skip",
+        raise_on_error: Optional[bool] = None,
+        on_good: bool = True,
+        on_failed: bool = False,
+        name: Optional[str] = None,
+    ) -> AggregatedResult:
+        """
+        Run a registered library task over all the hosts in the inventory, resolving a
+        *synchronous* implementation per host from its ``(platform, connection)`` pair.
+
+        Colour is decided by this entry point, never sniffed (FR-006): a synchronous per-host task
+        is always what reaches the runner, so an async runner correctly rejects it with
+        :obj:`nornir.core.exceptions.SyncTaskOnAsyncRunnerError` — the caller used the wrong entry
+        point.
+
+        Arguments:
+            task: the registered task name, or the
+              :obj:`nornir.core.tasks.TaskDefinition` itself, which is also what keeps a call
+              site's types
+            params: an **already-constructed** instance of the task's ``input_model``. One
+              instance rather than ``**kwargs`` because this method has keyword parameters of its
+              own, which would otherwise make an input field called ``name`` or ``connection``
+              permanently unreachable
+            connection (``str``): run-level connection override, highest precedence. ``None`` means
+              each host's own ``preferred_connection``
+            on_missing (``str``): ``"skip"`` (the default) lets each uncovered host fail
+              individually — it is *not* omitted from the results; ``"fail_run"`` aborts the run
+              before any device is contacted
+            raise_on_error (``bool``): Override raise_on_error behavior
+            on_good(``bool``): Whether to run or not this task on hosts marked as good
+            on_failed(``bool``): Whether to run or not this task on hosts marked as failed
+            name (``str``): name of the run, defaults to the task's registered name
+
+        Raises:
+            :obj:`nornir.core.exceptions.PluginNotRegistered`: the task name is not registered
+            :obj:`TypeError`: ``params`` is not an instance of the task's ``input_model``
+            :obj:`ValueError`: ``on_missing`` is not one of ``"skip"`` / ``"fail_run"``
+            :obj:`nornir.core.exceptions.NornirExecutionError`: as :meth:`run` does, when
+              raise_on_error applies
+
+        Returns:
+            :obj:`nornir.core.task.AggregatedResult`: results of each execution, each
+              ``Result.result`` an instance of the task's ``output_model`` unless that host failed
+        """
+        # Everything in this block happens before a Task exists, so a bad call never emits a
+        # task_started hook it will not follow with task_completed, and never contacts a device
+        # (FR-007, FR-020, FR-024).
+        definition = _resolve_definition(task)
+        _validate_on_missing(on_missing)
+        _validate_params(definition, params)
+        if on_missing == "fail_run":
+            # The preflight coverage pass is T030 (US3). Raising keeps the gate *closed*: letting
+            # "fail_run" fall through to "skip" behaviour would run a change-bearing task
+            # unguarded, which is precisely the fail-open mode the design forbids. T030 replaces
+            # this raise with the preflight call.
+            raise NotImplementedError(
+                "on_missing='fail_run' is not implemented yet, and this run was not started "
+                "rather than being run unguarded. Use on_missing='skip' and inspect "
+                "result.failed_hosts instead."
+            )
+
+        wrapper_task, run_on = self._prepare_run(
+            _library_task,
+            on_good,
+            on_failed,
+            name or definition.name,
+            definition=definition,
+            connection=connection,
+            params=params,
+        )
+        result = self.runner.run(wrapper_task, run_on)
+        return self._finalize_run(wrapper_task, result, raise_on_error)
 
     def _prepare_run(
         self,

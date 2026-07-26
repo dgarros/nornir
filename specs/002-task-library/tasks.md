@@ -108,46 +108,48 @@ hosts gracefully.
 **Independent test**: register sync implementations for `ios` and `eos`, run over an inventory that also has
 a `junos` host, assert typed payloads for the first two and an actionable failed `Result` for the third.
 
-- [ ] **T013** [US1] Add `_resolve_connection(host, connection)` to `nornir/core/__init__.py`: run-level
-  argument → `host.preferred_connection` → raise `NoConnectionForHost`. Reading
-  `host.preferred_connection` works before Phase 6 lands — it is simply always `None` until then, so this
-  helper is written once and needs no revision. *Ref: FR-009, data-model §4.*
-- [ ] **T014** [US1] Add `_resolve_implementation(host, name, connection, is_async)`: exact registry lookup;
+- [X] **T013** [US1] Add `_resolve_connection(host, connection)` to `nornir/core/__init__.py`: run-level
+  argument → the host's `preferred_connection` → raise `NoConnectionForHost`.
+  **Correction (verified during implementation)**: `Host` has no `preferred_connection` attribute until
+  T033–T035 land, so a direct read raises `AttributeError` rather than yielding `None`. Use
+  `getattr(host, "preferred_connection", None)` with a comment pointing at Phase 6; T035 then replaces it
+  with a direct typed read. *Ref: FR-009, data-model §4.*
+- [X] **T014** [US1] Add `_resolve_implementation(host, name, connection, is_async)`: exact registry lookup;
   on a miss, `has_any_colour` decides between `ImplementationColourMismatch` and
   `NoImplementationRegistered`. **One function, three callers** — the sync wrapper, the async wrapper, and
   preflight — so coverage checking can never disagree with dispatch. Log the resolved
   `(task, host, platform, connection, colour, implementation)` at `debug`. A host whose resolved `platform`
   is `None` takes the not-registered branch with a message naming the missing platform, not a phantom
   `None`. *Ref: FR-008, FR-011, FR-025, research D10, critique E4/E10.*
-- [ ] **T015** [US1] Compose the `NoImplementationRegistered` message so it **lists the
+- [X] **T015** [US1] Compose the `NoImplementationRegistered` message so it **lists the
   `(platform, connection, colour)` triples registered for that task name**, alongside the host, task,
   platform and connection. This is what answers "what *is* available?" without the introspection API that
   Out of Scope defers. Add a `TaskRegister.registered_for(name)` accessor returning those triples —
   T008's member list omitted it, so this task must supply it rather than reach into `_available`.
   *Ref: FR-011, critique P2, data-model §6.*
-- [ ] **T016** [US1] Add `_validate_output(definition, value, host)` raising `TaskOutputValidationError`
+- [X] **T016** [US1] Add `_validate_output(definition, value, host)` raising `TaskOutputValidationError`
   when `isinstance` fails. The message names the **expected model and the received type — never the received
   value**, so a validation failure cannot leak device configuration into logs.
   *Ref: FR-010, critique E6, research D6.*
-- [ ] **T017** [US1] Add the module-level sync wrapper task `_library_task(task, *, definition, connection,
+- [X] **T017** [US1] Add the module-level sync wrapper task `_library_task(task, *, definition, connection,
   params)`: resolve, call, validate output, return. A plain module-level `def` so `Task.copy()` works, `pdb`
   steps into the implementation from one frame up, and the traceback names real user code (Constitution I).
   Let resolution exceptions **propagate** — `Task.start` converts them to failed Results with the right
   hooks and bookkeeping. *Ref: FR-015, research D8, D10, data-model §5.*
-- [ ] **T018** [US1] Add `Nornir.run_task(task, params, *, connection=None, on_missing="skip",
+- [X] **T018** [US1] Add `Nornir.run_task(task, params, *, connection=None, on_missing="skip",
   raise_on_error=None, on_good=True, on_failed=False, name=None)` to `nornir/core/__init__.py`. In order:
   resolve the definition (accepting a `str` or a `TaskDefinition`), validate `on_missing` (T029 supplies the
   validator), `isinstance`-check `params` against `definition.input_model` raising `TypeError` on mismatch,
   then build the sync wrapper and go through the existing `_prepare_run` → `runner.run` → `_finalize_run`
   path. **`params` is one instance, never `**kwargs`** — the method's own keywords would otherwise shadow
   input fields of the same name. *Ref: FR-004, FR-007, FR-014, critique E1, research D11.*
-- [ ] **T019** [P] [US1] Tests in `tests/core/test_task_library.py`: mixed-platform run produces
+- [X] **T019** [P] [US1] Tests in `tests/core/test_task_library.py`: mixed-platform run produces
   `output_model` instances per host; the uncovered host produces a failed `Result` whose message names its
   platform, connection **and the registered triples**; other hosts still complete; `params` of the wrong
   type is rejected **before any implementation runs** (assert with a call-counting fake); an implementation
   returning the wrong type fails only its own host; the returned `AggregatedResult` preserves `failed`,
   `failed_hosts` and `raise_on_error()`. *Ref: US1 acceptance 1–5, SC-003, SC-004.*
-- [ ] **T020** [P] [US1] Test that a contract with an input field named `name` — and one named
+- [X] **T020** [P] [US1] Test that a contract with an input field named `name` — and one named
   `connection` — works. This is the collision the critique caught; the test is what stops `**kwargs` being
   reintroduced. *Ref: critique E1.*
 
@@ -248,7 +250,8 @@ defaults-inherited — each run their own connection's implementation.
   mis-assigns them. *Ref: research D12, plan → Risks.*
 - [ ] **T035** [US4] Add `"preferred_connection"` to the inheritable-name tuple in
   `Host.__getattribute__`. Inheritance host → groups → defaults then comes free from the existing
-  machinery — no new resolution code. *Ref: FR-013.*
+  machinery — no new resolution code. Then simplify T013's `getattr(host, "preferred_connection", None)`
+  to a direct typed read, now that the attribute exists, and drop its Phase 6 comment. *Ref: FR-013.*
 - [ ] **T036** [US4] Read `preferred_connection` in `_get_inventory_element` and `_get_defaults` in
   `nornir/plugins/inventory/simple.py`. Existing inventory files stay valid unchanged.
 - [ ] **T037** [P] [US4] Test the positional-argument trap directly: construct a bare `Host`, assert

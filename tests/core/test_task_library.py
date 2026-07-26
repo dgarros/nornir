@@ -14,18 +14,30 @@ storage layout is private and is not what any of these tests are about.
 import asyncio
 import functools
 import importlib
+import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterator, Tuple
+from typing import Any, Callable, Iterator, List, Tuple, cast
 
 import pytest
 
 from nornir import InitNornir
-from nornir.core.exceptions import PluginAlreadyRegistered, PluginNotRegistered
+from nornir.core import Nornir
+from nornir.core.exceptions import (
+    ImplementationColourMismatch,
+    NoConnectionForHost,
+    NoImplementationRegistered,
+    NornirExecutionError,
+    PluginAlreadyRegistered,
+    PluginNotRegistered,
+    TaskOutputValidationError,
+)
+from nornir.core.inventory import Defaults, Groups, Host, Hosts, Inventory
 from nornir.core.plugins.runners import RunnersPluginRegister
 from nornir.core.plugins.tasks import TASKS_PLUGIN_PATH, TaskPluginRegister, TaskRegister
-from nornir.core.task import Task
+from nornir.core.state import GlobalState
+from nornir.core.task import AggregatedResult, Task
 from nornir.core.tasks import TaskDefinition, implements
 from nornir.plugins.runners import ThreadedRunner
 
@@ -47,6 +59,11 @@ GET_CONFIG = TaskDefinition("get_config", GetConfigInput, GetConfigOutput)
 
 @implements(GET_CONFIG, platform="ios", connection="dummy")
 def sync_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    return GetConfigOutput(config=f"{task.host.name}:{params.target}")
+
+
+@implements(GET_CONFIG, platform="eos", connection="dummy")
+def sync_eos_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
     return GetConfigOutput(config=f"{task.host.name}:{params.target}")
 
 
@@ -282,3 +299,247 @@ class TestAutoRegister:
             TaskPluginRegister.get_implementation("uptime", "ios", "dummy", is_async=False)
             is uptime
         )
+
+
+# ------------------------------------------------------------------------------------------------
+# US1 — nr.run_task(...) across a mixed fleet
+# ------------------------------------------------------------------------------------------------
+
+MIXED_FLEET = {"rtr-ios-1": "ios", "rtr-eos-1": "eos", "rtr-junos-1": "junos"}
+COVERED = ("rtr-ios-1", "rtr-eos-1")
+UNCOVERED = "rtr-junos-1"
+
+
+@pytest.fixture
+def nr() -> Nornir:
+    """
+    A three-host fleet, one platform each, behind a real ``ThreadedRunner``.
+
+    Purpose-built rather than the session-wide ``nornir`` fixture: these tests are about which
+    implementation each *platform* resolves to, and the shared inventory has four hosts on one
+    platform. A runner of its own also means dispatch runs on worker threads, as it does for a
+    user.
+    """
+    defaults = Defaults()
+    hosts = Hosts(
+        {
+            name: Host(name=name, platform=platform, defaults=defaults)
+            for name, platform in MIXED_FLEET.items()
+        }
+    )
+    return Nornir(
+        inventory=Inventory(hosts=hosts, groups=Groups(), defaults=defaults),
+        runner=ThreadedRunner(num_workers=len(MIXED_FLEET)),
+        data=GlobalState(),
+    )
+
+
+def register_all(*implementations: Callable[..., Any]) -> None:
+    """Registers the ``get_config`` contract and the given implementations in the live singleton.
+
+    The autouse ``clean_task_registry`` fixture empties it again around every test.
+    """
+    TaskPluginRegister.register_task(GET_CONFIG)
+    for implementation in implementations:
+        TaskPluginRegister.register(implementation)
+
+
+class TestRunTask:
+    """T019 / US1 acceptance 1-5 / SC-003 / SC-004."""
+
+    def test_a_mixed_fleet_gets_typed_payloads_and_one_actionable_failure(self, nr: Nornir) -> None:
+        register_all(sync_get_config, sync_eos_get_config)
+
+        results = nr.run_task(GET_CONFIG, GetConfigInput(target="startup"), connection="dummy")
+
+        assert isinstance(results, AggregatedResult)
+        assert results.name == "get_config"
+        # Nothing is omitted: the uncovered host is in here too, failed.
+        assert set(results) == set(MIXED_FLEET)
+
+        for host in COVERED:
+            payload = results[host][0].result
+            assert isinstance(payload, GetConfigOutput)
+            assert payload.config == f"{host}:startup"
+            assert not results[host].failed
+
+        assert results.failed
+        assert list(results.failed_hosts) == [UNCOVERED]
+        # Distinguishable by class, not by message text (SC-005).
+        failure = results[UNCOVERED][0]
+        assert isinstance(failure.exception, NoImplementationRegistered)
+        message = str(failure.exception)
+        assert "'junos'" in message
+        assert "'dummy'" in message
+        # ... and it lists what *is* registered for this task name (FR-011).
+        assert "('ios', 'dummy', sync)" in message
+        assert "('eos', 'dummy', sync)" in message
+
+        with pytest.raises(NornirExecutionError):
+            results.raise_on_error()
+
+    def test_the_task_may_be_named_instead_of_handed_over(self, nr: Nornir) -> None:
+        register_all(sync_get_config)
+
+        results = nr.run_task("get_config", GetConfigInput(), connection="dummy")
+
+        assert results["rtr-ios-1"][0].result == GetConfigOutput(config="rtr-ios-1:running")
+
+    def test_an_unknown_task_name_is_rejected_before_dispatch(self, nr: Nornir) -> None:
+        with pytest.raises(PluginNotRegistered):
+            nr.run_task("no_such_task", GetConfigInput(), connection="dummy")
+
+    def test_params_of_the_wrong_type_is_rejected_before_any_implementation_runs(
+        self, nr: Nornir
+    ) -> None:
+        called: List[str] = []
+
+        @implements(GET_CONFIG, platform="ios", connection="dummy")
+        def counting_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            called.append(task.host.name)
+            return GetConfigOutput(config="")
+
+        register_all(counting_get_config)
+
+        with pytest.raises(TypeError, match="GetConfigInput"):
+            # The ignore is the point of the test: mypy rejects this call site too — it cannot
+            # reconcile a str with the definition's InputT — and the runtime check is what
+            # protects a caller who has no type checker.
+            nr.run_task(GET_CONFIG, "running", connection="dummy")  # type: ignore[misc]
+
+        assert called == []
+
+    def test_an_implementation_returning_the_wrong_type_fails_only_its_own_host(
+        self, nr: Nornir
+    ) -> None:
+        @implements(GET_CONFIG, platform="ios", connection="dummy")
+        def lying_get_config(task: Task, params: GetConfigInput) -> GetConfigOutput:
+            return cast("GetConfigOutput", {"config": "hostname super-secret-router"})
+
+        register_all(lying_get_config, sync_eos_get_config)
+
+        results = nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        failure = results["rtr-ios-1"][0]
+        assert isinstance(failure.exception, TaskOutputValidationError)
+        assert "GetConfigOutput" in str(failure.exception)
+        assert "dict" in str(failure.exception)
+        # The received *type*, never the received *value* — this message lands in logs.
+        assert "super-secret-router" not in str(failure.exception)
+
+        assert not results["rtr-eos-1"].failed
+        assert isinstance(results["rtr-eos-1"][0].result, GetConfigOutput)
+
+    def test_an_implementation_of_the_other_colour_only_is_a_colour_mismatch(
+        self, nr: Nornir
+    ) -> None:
+        register_all(async_get_config)  # eos, async
+
+        results = nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+
+        assert isinstance(results["rtr-eos-1"][0].exception, ImplementationColourMismatch)
+        # Same triple in the other colour is a *different* gap from nothing being registered.
+        assert isinstance(results[UNCOVERED][0].exception, NoImplementationRegistered)
+
+    def test_a_host_with_no_connection_at_all_says_so(self, nr: Nornir) -> None:
+        register_all(sync_get_config)
+
+        # No run-level connection, and no host carries a preferred_connection until Phase 6.
+        results = nr.run_task(GET_CONFIG, GetConfigInput())
+
+        assert set(results.failed_hosts) == set(MIXED_FLEET)
+        assert isinstance(results["rtr-ios-1"][0].exception, NoConnectionForHost)
+
+    @pytest.mark.parametrize("value", ["fail-run", "FAIL_RUN", "", "skipp"])
+    def test_an_unrecognised_on_missing_never_falls_through_to_skip(
+        self, nr: Nornir, value: str
+    ) -> None:
+        register_all(sync_get_config)
+
+        with pytest.raises(ValueError, match=r"skip.*fail_run"):
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing=value)
+
+    def test_fail_run_is_gated_rather_than_silently_permissive(self, nr: Nornir) -> None:
+        """
+        The ``fail_run`` preflight pass is T030. Until it lands the gate is closed, not open:
+        accepting the value and then not gating the run is the one fail-open mode this feature
+        must not have.
+        """
+        register_all(sync_get_config)
+
+        with pytest.raises(NotImplementedError):
+            nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy", on_missing="fail_run")
+
+    def test_the_resolved_implementation_is_logged(
+        self, nr: Nornir, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """FR-025: which implementation was chosen must not require reading nornir's source."""
+        register_all(sync_get_config)
+
+        # InitNornir elsewhere in the suite sets propagate=False on the 'nornir' logger, and
+        # caplog only ever sees what reaches the root logger.
+        nornir_logger = logging.getLogger("nornir")
+        propagate = nornir_logger.propagate
+        nornir_logger.propagate = True
+        try:
+            with caplog.at_level(logging.DEBUG, logger="nornir.core"):
+                nr.run_task(GET_CONFIG, GetConfigInput(), connection="dummy")
+        finally:
+            nornir_logger.propagate = propagate
+
+        resolved = [r.getMessage() for r in caplog.records if "resolved to" in r.getMessage()]
+        assert len(resolved) == 1
+        for expected in ("'rtr-ios-1'", "'get_config'", "sync", "'ios'", "'dummy'"):
+            assert expected in resolved[0]
+        assert "sync_get_config" in resolved[0]
+
+
+# ------------------------------------------------------------------------------------------------
+# T020 — input fields named like run_task's own keywords
+# ------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class CollidingInput:
+    name: str
+    connection: str
+    on_missing: str = "skip"
+
+
+@dataclass
+class CollidingOutput:
+    echoed: str
+
+
+COLLIDING = TaskDefinition("colliding", CollidingInput, CollidingOutput)
+
+
+@implements(COLLIDING, platform="ios", connection="dummy")
+def colliding_ios(task: Task, params: CollidingInput) -> CollidingOutput:
+    return CollidingOutput(echoed=f"{params.name}/{params.connection}/{params.on_missing}")
+
+
+class TestInputFieldNamesDoNotCollide:
+    """
+    T020. ``params`` is one instance and never ``**kwargs``, so a contract may have fields called
+    ``name``, ``connection`` or ``on_missing`` — all of which are keyword parameters of
+    ``run_task`` itself. Under a ``**kwargs`` form those fields would be permanently unreachable.
+    """
+
+    def test_input_fields_may_be_named_like_run_task_keywords(self, nr: Nornir) -> None:
+        TaskPluginRegister.register_task(COLLIDING)
+        TaskPluginRegister.register(colliding_ios)
+
+        results = nr.run_task(
+            COLLIDING,
+            CollidingInput(name="acl-42", connection="napalm", on_missing="fail_run"),
+            connection="dummy",
+            name="a label of its own",
+        )
+
+        payload = results["rtr-ios-1"][0].result
+        assert isinstance(payload, CollidingOutput)
+        # Every field arrived intact, and none of them changed how the run itself behaved: the
+        # run resolved over "dummy", took its label from the keyword, and was not gated.
+        assert payload.echoed == "acl-42/napalm/fail_run"
+        assert results.name == "a label of its own"
