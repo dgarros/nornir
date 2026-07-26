@@ -1,14 +1,19 @@
 import asyncio
 import os
 import threading
+from typing import Any, Dict
 
 import pytest
 
 from nornir import InitNornir
 from nornir.core import Nornir
-from nornir.core.exceptions import NornirExecutionError
+from nornir.core.exceptions import (
+    NornirExecutionError,
+    RunnerInEventLoopError,
+    SyncTaskOnAsyncRunnerError,
+)
 from nornir.core.inventory import Host, Hosts, Inventory
-from nornir.core.task import Result, Task
+from nornir.core.task import AggregatedResult, Result, Task
 from nornir.plugins.runners import AsyncRunner, ThreadedRunner
 
 NUM_WORKERS = 20
@@ -25,6 +30,21 @@ def a_nornir_with_many_hosts() -> Nornir:
     """A Nornir whose only interesting property is having far more hosts than workers."""
     hosts = Hosts({f"h{i}": Host(name=f"h{i}") for i in range(MANY_HOSTS)})
     return Nornir(inventory=Inventory(hosts=hosts))
+
+
+def an_init_nornir(runner: Dict[str, Any]) -> Nornir:
+    """A fully configuration-driven Nornir, with the runner selected by plugin name."""
+    return InitNornir(
+        inventory={
+            "plugin": "SimpleInventory",
+            "options": {
+                "host_file": os.path.join(INVENTORY_DATA, "hosts.yaml"),
+                "group_file": os.path.join(INVENTORY_DATA, "groups.yaml"),
+                "defaults_file": os.path.join(INVENTORY_DATA, "defaults.yaml"),
+            },
+        },
+        runner=runner,
+    )
 
 
 class CustomException(Exception):
@@ -131,17 +151,7 @@ class Test:
 
     def test_selected_from_configuration(self) -> None:
         """FR-012: plugin name plus options is all it takes — no configuration code changed."""
-        nr = InitNornir(
-            inventory={
-                "plugin": "SimpleInventory",
-                "options": {
-                    "host_file": os.path.join(INVENTORY_DATA, "hosts.yaml"),
-                    "group_file": os.path.join(INVENTORY_DATA, "groups.yaml"),
-                    "defaults_file": os.path.join(INVENTORY_DATA, "defaults.yaml"),
-                },
-            },
-            runner={"plugin": "async", "options": {"num_workers": 100}},
-        )
+        nr = an_init_nornir({"plugin": "async", "options": {"num_workers": 100}})
 
         assert isinstance(nr.runner, AsyncRunner)
         assert nr.runner.num_workers == 100
@@ -164,3 +174,76 @@ class Test:
         assert {k: v[0].result for k, v in a.items()} == {k: v[0].result for k, v in s.items()}
         assert a.failed == s.failed is False
         assert async_thread_growth < MANY_HOSTS // 10
+
+
+class TestCoexistence:
+    """US4: both runners usable from the same Nornir object, feeding the same downstream code."""
+
+    def test_both_runners_from_one_nornir_object(self, nornir: Nornir) -> None:
+        def summarise(result: AggregatedResult) -> Dict[str, Any]:
+            """Stands in for any downstream code that consumes an AggregatedResult."""
+            return {name: (len(r), r.failed, r[0].result) for name, r in result.items()}
+
+        threaded = nornir.with_runner(ThreadedRunner(num_workers=NUM_WORKERS)).run(a_sync_twin)
+        asynced = nornir.with_runner(AsyncRunner(num_workers=NUM_WORKERS)).run(an_async_task)
+
+        assert type(threaded) is type(asynced) is AggregatedResult
+        assert threaded.failed == asynced.failed is False
+        # The point of the test: one consumer, two runners, indistinguishable output.
+        assert summarise(threaded) == summarise(asynced)
+        # Neither with_runner() call mutated the shared object they were both derived from.
+        assert not isinstance(nornir.runner, (ThreadedRunner, AsyncRunner))
+
+
+class TestColourMismatch:
+    """FR-009: a task and its runner must agree on colour, and say so usefully when they don't."""
+
+    def test_sync_task_on_async_runner_raises_before_any_host_runs(self, nornir: Nornir) -> None:
+        hosts_run = 0
+
+        def a_sync_task_counting_hosts(task: Task) -> Result:
+            nonlocal hosts_run
+            hosts_run += 1
+            return Result(host=task.host, result=task.host.name)
+
+        with pytest.raises(SyncTaskOnAsyncRunnerError) as e:
+            nornir.with_runner(AsyncRunner()).run(a_sync_task_counting_hosts)
+
+        assert "a_sync_task_counting_hosts" in str(e.value)
+        assert "async def" in str(e.value)
+        # The substance of the check: validated up front, so no host did any work at all.
+        # Without this assertion the test cannot tell one clear error from N identical ones.
+        assert hosts_run == 0
+
+    @pytest.mark.asyncio
+    async def test_run_from_inside_a_running_loop_raises(self, nornir: Nornir) -> None:
+        """The loop-owning entrypoint must refuse to nest, and leave the caller's loop alone."""
+        with pytest.raises(RunnerInEventLoopError, match="arun"):
+            nornir.with_runner(AsyncRunner()).run(an_async_task)
+
+        # No patching, no nesting, no replacement: the caller's loop still works afterwards.
+        await asyncio.sleep(0)
+        assert asyncio.get_running_loop().is_running()
+
+
+class TestContextManager:
+    """SC-010/FR-016: Nornir's own housekeeping must not trip the FR-009 colour check."""
+
+    def test_context_manager_does_not_raise_under_async_runner(self) -> None:
+        with an_init_nornir({"plugin": "async"}) as nr:
+            nr.run(an_async_task)
+        # __exit__ -> close_connections() must not raise
+
+    def test_close_connections_called_directly_under_async_runner(self) -> None:
+        nr = an_init_nornir({"plugin": "async"})
+        nr.run(an_async_task)
+
+        nr.close_connections()
+
+        assert all(host.connections == {} for host in nr.inventory.hosts.values())
+
+    def test_context_manager_unchanged_under_sync_runner(self) -> None:
+        with an_init_nornir({"plugin": "threaded"}) as nr:
+            nr.run(a_sync_twin)
+
+        assert all(host.connections == {} for host in nr.inventory.hosts.values())

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import types
 from typing import Any, Callable, Dict, Generator, List, Optional, Type
@@ -161,7 +162,27 @@ class Nornir:
         def close_connections_task(task: Task) -> None:
             task.host.close_connections()
 
-        self.run(task=close_connections_task, on_good=on_good, on_failed=on_failed)
+        async def aclose_connections_task(task: Task) -> None:
+            # ponytail: deliberately reuses the *synchronous* close. The async connection
+            # protocol (Host.aclose_connections) does not exist yet; when it lands, this
+            # becomes `await task.host.aclose_connections()` and the sleep goes away.
+            # Correct as it stands — there are no async connections to close yet, and
+            # closing a sync one is a synchronous operation. The 'async def' wrapper exists
+            # so this task's colour matches the configured runner; the yield keeps it from
+            # monopolising the loop while closing every host in turn.
+            await asyncio.sleep(0)
+            close_connections_task(task)
+
+        # The colour rule cuts one way only: it constrains *user* tasks. Nornir's own
+        # internal tasks adapt to the configured runner instead of being rejected by it —
+        # an unconditionally sync inner task here made `with nornir_object:` raise on exit
+        # for every user of an async runner, because the framework's own housekeeping
+        # tripped the guard meant for user mistakes. Any future internal task added to core
+        # must dispatch on runner colour the same way or it will reintroduce that bug.
+        close_task: Callable[[Task], Any] = (
+            aclose_connections_task if hasattr(self.runner, "arun") else close_connections_task
+        )
+        self.run(task=close_task, on_good=on_good, on_failed=on_failed)
 
     @property
     def runner(self) -> RunnerPlugin:

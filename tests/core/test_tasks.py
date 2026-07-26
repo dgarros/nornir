@@ -1,12 +1,13 @@
 import asyncio
 import functools
 import logging
+import warnings
 from typing import Any, Callable, List, Optional
 
 import pytest
 
 from nornir.core import Nornir
-from nornir.core.exceptions import NornirSubTaskError
+from nornir.core.exceptions import AsyncTaskOnSyncRunnerError, NornirSubTaskError
 from nornir.core.inventory import Host
 from nornir.core.processor import Processors
 from nornir.core.task import MultiResult, Result, Task, is_async_task
@@ -346,3 +347,32 @@ class TestArun:
         parent.host = a_host(nornir)
         with pytest.raises(NornirSubTaskError):
             await parent.arun(an_async_failing_task)
+
+
+class TestAsyncTaskOnSyncRunner:
+    """FR-009: Task.start must reject an 'async def' task instead of silently mis-handling it."""
+
+    def test_raises_and_emits_no_never_awaited_warning(self, nornir: Nornir) -> None:
+        # The nornir fixture is configured with a synchronous runner, so this drives
+        # Task.start with a coroutine function — what used to produce
+        # Result(result=<coroutine object>) plus a bare RuntimeWarning.
+        #
+        # NB: warnings.catch_warnings(record=True), not pytest.warns(None), which is
+        # deprecated since pytest 7 and an error in pytest 8.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with pytest.raises(AsyncTaskOnSyncRunnerError, match="AsyncRunner") as e:
+                nornir.run(an_async_task_for_testing)
+
+        assert "an_async_task_for_testing" in str(e.value)
+        assert not [w for w in caught if "never awaited" in str(w.message)]
+
+    def test_callable_object_with_async_call_is_rejected_too(self, nornir: Nornir) -> None:
+        with pytest.raises(AsyncTaskOnSyncRunnerError):
+            make_task(AsyncCallableTask(), nornir, name="async_callable").start(a_host(nornir))
+
+    def test_sync_task_returning_a_plain_value_is_unaffected(self, nornir: Nornir) -> None:
+        r = make_task(a_task_for_testing, nornir).start(a_host(nornir))
+
+        assert not r.failed
+        assert r[0].stdout == a_host(nornir).name

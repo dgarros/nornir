@@ -3,7 +3,11 @@ import logging
 import traceback
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union, cast
 
-from nornir.core.exceptions import NornirExecutionError, NornirSubTaskError
+from nornir.core.exceptions import (
+    AsyncTaskOnSyncRunnerError,
+    NornirExecutionError,
+    NornirSubTaskError,
+)
 
 if TYPE_CHECKING:
     from nornir.core import Nornir
@@ -148,9 +152,28 @@ class Task:
         self._start_before(host)
         try:
             logger.debug("Host %r: running task %r", self.host.name, self.name)
-            r = self._start_result(self.task(self, **self.params), host)
+            returned = self.task(self, **self.params)
         except Exception as e:
             r = self._start_exception(e, host)
+        else:
+            if inspect.isawaitable(returned):
+                # An 'async def' task reaching a synchronous runner used to be wrapped as
+                # Result(result=<coroutine object ...>): the run reported success with a
+                # meaningless result, and Python emitted a bare "coroutine was never
+                # awaited" RuntimeWarning at some unrelated point later. Close the coroutine
+                # so that warning never fires, then raise.
+                #
+                # This is the only behavioural change to the synchronous path in this
+                # feature. The sole affected input is one that was already broken, so
+                # nothing that previously worked is touched.
+                #
+                # Raised here and not inside the try above on purpose: this is the caller's
+                # mistake, not the device's, so it must propagate out of nr.run() rather
+                # than be recorded as a failed Result on every host in turn.
+                if inspect.iscoroutine(returned):
+                    returned.close()
+                raise AsyncTaskOnSyncRunnerError(self.task)
+            r = self._start_result(returned, host)
         return self._start_after(r, host)
 
     async def astart(self, host: "Host") -> "MultiResult":

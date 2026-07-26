@@ -3,9 +3,9 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import List
 
-from nornir.core.exceptions import RunnerInEventLoopError
+from nornir.core.exceptions import RunnerInEventLoopError, SyncTaskOnAsyncRunnerError
 from nornir.core.inventory import Host
-from nornir.core.task import AggregatedResult, MultiResult, Task
+from nornir.core.task import AggregatedResult, MultiResult, Task, is_async_task
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,13 @@ class AsyncRunner:
         return asyncio.run(self.arun(task, hosts))
 
     async def arun(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        # Validated once, here, rather than per host: a sync task cannot be awaited by any
+        # host, so fanning out first would only turn one clear mistake into N identical
+        # per-host failures after the work of setting them up. Checked before the semaphore
+        # and the gather so nothing runs at all.
+        if not is_async_task(task.task):
+            raise SyncTaskOnAsyncRunnerError(task.task, self)
+
         # The cap is otherwise invisible: a slow 5000-host run looks the same whether
         # num_workers is 20 or 500, so log the effective value.
         logger.debug(
