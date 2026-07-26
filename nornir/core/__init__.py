@@ -492,12 +492,12 @@ class Nornir:
         :obj:`nornir.core.exceptions.ImplementationColourMismatch`, which names the colour that
         *is* available — it is not silently bridged, and it does not look like a dispatch miss.
 
-        Arguments: identical to :meth:`run_task`'s, which documents them.
+        The arguments are identical to :meth:`run_task`'s, which documents them, and so is
+        everything it raises — plus the one below, which is specific to this entry point.
 
         Raises:
             :obj:`nornir.core.exceptions.RunnerNotAsyncError`: if the configured runner has no
               ``arun`` method. Raised before anything is dispatched
-            everything :meth:`run_task` raises
 
         Returns:
             :obj:`nornir.core.task.AggregatedResult`: as :meth:`run_task` does

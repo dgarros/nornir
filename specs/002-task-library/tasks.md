@@ -283,7 +283,7 @@ defaults-inherited — each run their own connection's implementation.
 
 ## Phase 7: Documentation, polish, and gates
 
-- [ ] **T040** [P] [—] Write `docs/howto/task-library.ipynb` from `quickstart.md`, with **genuine executed
+- [X] **T040** [P] [—] Write `docs/howto/task-library.ipynb` from `quickstart.md`, with **genuine executed
   output** (never hand-written — Constitution V). Cover: defining a contract, both colours of
   implementation, both entry points, reading each of the two coverage-gap messages, the precedence chain,
   **migrating from a hand-written `if host.platform ==` block**, and the loop-thread validation ceiling on
@@ -293,18 +293,18 @@ defaults-inherited — each run their own connection's implementation.
   preflight a second time on the same `Nornir` object walks fewer hosts and the gate is correspondingly
   weaker. Correct behaviour (preflight walks exactly what would run), but surprising enough to need saying.
   *Ref: FR-023, critique P5/E7.*
-- [ ] **T041** [P] [—] Register the notebook in `docs/index.rst`, and add sanitizer entries to
+- [X] **T041** [P] [—] Register the notebook in `docs/index.rst`, and add sanitizer entries to
   `docs/nbval_sanitize.cfg` if any output is non-deterministic.
-- [ ] **T042** [P] [—] Extend `docs/plugins/index.rst`: authoring an implementation in each colour,
+- [X] **T042** [P] [—] Extend `docs/plugins/index.rst`: authoring an implementation in each colour,
   publishing through the `nornir.tasks` entry point, the two capabilities a model must provide, and that
   **`TypedDict` is unsupported** (no runtime class, fails `isinstance`).
-- [ ] **T043** [P] [—] Document in the same place that **registration is setup-time only** — reads during a
+- [X] **T043** [P] [—] Document in the same place that **registration is setup-time only** — reads during a
   run are safe, mutating the registry mid-run is unsupported, as for every existing Nornir register — and
   that installing an implementation package carries the **same trust model as installing a connection
   plugin**. *Ref: critique E5/E9.*
-- [ ] **T044** [P] [—] Add generated API pages for `nornir.core.tasks` and `nornir.core.plugins.tasks`
+- [X] **T044** [P] [—] Add generated API pages for `nornir.core.tasks` and `nornir.core.plugins.tasks`
   (`docs/build_api.sh` conventions).
-- [ ] **T045** [P] [—] Add the `CHANGELOG.rst` entry. Additive feature, MINOR release.
+- [X] **T045** [P] [—] Add the `CHANGELOG.rst` entry. Additive feature, MINOR release.
 - [ ] **T046** [—] Verify every message required by `data-model.md` §6 names both the offending object and
   the corrective action (SC-012), and that `TaskOutputValidationError` names the received **type** and never
   the received value.

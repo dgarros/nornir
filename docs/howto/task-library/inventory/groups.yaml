@@ -1,0 +1,4 @@
+---
+datacenter:
+    # Inherited by every member, exactly like platform or hostname.
+    preferred_connection: napalm

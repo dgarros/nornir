@@ -1,0 +1,18 @@
+---
+rtr-ios-1:
+    hostname: localhost
+    platform: ios
+    # Highest precedence after a run-level connection= argument.
+    preferred_connection: netmiko
+
+rtr-eos-1:
+    hostname: localhost
+    platform: eos
+    groups:
+        - datacenter
+
+rtr-junos-1:
+    hostname: localhost
+    platform: junos
+    # Deliberately no preferred_connection and no implementation: this host is what the
+    # coverage-gap sections of the how-to are about.
