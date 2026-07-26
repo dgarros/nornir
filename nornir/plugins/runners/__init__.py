@@ -1,10 +1,13 @@
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import List
 
 from nornir.core.exceptions import RunnerInEventLoopError
 from nornir.core.inventory import Host
 from nornir.core.task import AggregatedResult, MultiResult, Task
+
+logger = logging.getLogger(__name__)
 
 
 class SerialRunner:
@@ -53,7 +56,11 @@ class AsyncRunner:
     bounded by a semaphore. No per-host OS thread is created.
 
     Arguments:
-        num_workers: maximum number of hosts executing concurrently
+        num_workers: maximum number of hosts executing concurrently. Defaults to 20, the same
+            as ``ThreadedRunner``, so a threaded config ported over keeps its fan-out. The cap
+            protects the *devices*, not the client: coroutines are cheap, but a few thousand
+            simultaneous sessions is a denial of service against the gear. Fanning out to
+            thousands is supported and has to be asked for explicitly.
     """
 
     def __init__(self, num_workers: int = 20) -> None:
@@ -71,6 +78,12 @@ class AsyncRunner:
         return asyncio.run(self.arun(task, hosts))
 
     async def arun(self, task: Task, hosts: List[Host]) -> AggregatedResult:
+        # The cap is otherwise invisible: a slow 5000-host run looks the same whether
+        # num_workers is 20 or 500, so log the effective value.
+        logger.debug(
+            "AsyncRunner: running %d hosts with num_workers=%d", len(hosts), self.num_workers
+        )
+
         # Built here rather than in __init__ on purpose: a semaphore binds to the loop that
         # is running when it is created, so one built in __init__ would be tied to a dead
         # loop on the second run. Building it per run also keeps the runner reusable.

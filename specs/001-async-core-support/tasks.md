@@ -139,16 +139,16 @@ with host count.
 
 ### Tests for User Story 3
 
-- [ ] T025 [P] [US3] Semaphore-bounding test in `tests/plugins/processors/test_async_runner.py`: an in-flight counter incremented and decremented inside the task (safe without a lock — single-threaded loop, no `await` between the increment and the peak read) proves `peak <= num_workers` with M hosts where M > num_workers, and that all M still produce results. (quickstart Scenario 3, SC-005)
-- [ ] T026 [P] [US3] Default-worker-count test in `tests/plugins/processors/test_async_runner.py`: `AsyncRunner().num_workers == 20`, matching `ThreadedRunner` (FR-008).
-- [ ] T027 [P] [US3] No-thread-growth test in `tests/plugins/processors/test_async_runner.py`: `threading.active_count()` after an async run over N hosts has not grown by N. (SC-006)
-- [ ] T028 [P] [US3] Config-selection test in `tests/core/test_InitNornir.py`-style coverage inside `tests/plugins/processors/test_async_runner.py`: `InitNornir` with `runner={"plugin": "async", "options": {"num_workers": 100}}` yields an `AsyncRunner` with `num_workers == 100`, proving FR-012 needs no configuration-code change.
-- [ ] T029 [P] [US3] Equal-concurrency parity test in `tests/plugins/processors/test_async_runner.py`: at matched worker counts, an async run over N hosts completes and does not grow OS threads with N. Assert **structural** properties, not wall-clock — the existing `test_blocking_task_multithreading` asserts `delta.seconds == 2` and that is exactly the flake pattern not to copy. (SC-009)
+- [X] T025 [P] [US3] Semaphore-bounding test in `tests/plugins/processors/test_async_runner.py`: an in-flight counter incremented and decremented inside the task (safe without a lock — single-threaded loop, no `await` between the increment and the peak read) proves `peak <= num_workers` with M hosts where M > num_workers, and that all M still produce results. (quickstart Scenario 3, SC-005)
+- [X] T026 [P] [US3] Default-worker-count test in `tests/plugins/processors/test_async_runner.py`: `AsyncRunner().num_workers == 20`, matching `ThreadedRunner` (FR-008).
+- [X] T027 [P] [US3] No-thread-growth test in `tests/plugins/processors/test_async_runner.py`: `threading.active_count()` after an async run over N hosts has not grown by N. (SC-006)
+- [X] T028 [P] [US3] Config-selection test in `tests/core/test_InitNornir.py`-style coverage inside `tests/plugins/processors/test_async_runner.py`: `InitNornir` with `runner={"plugin": "async", "options": {"num_workers": 100}}` yields an `AsyncRunner` with `num_workers == 100`, proving FR-012 needs no configuration-code change.
+- [X] T029 [P] [US3] Equal-concurrency parity test in `tests/plugins/processors/test_async_runner.py`: at matched worker counts, an async run over N hosts completes and does not grow OS threads with N. Assert **structural** properties, not wall-clock — the existing `test_blocking_task_multithreading` asserts `delta.seconds == 2` and that is exactly the flake pattern not to copy. (SC-009)
 
 ### Implementation for User Story 3
 
-- [ ] T030 [US3] Add the `num_workers: int = 20` constructor parameter and attribute to `AsyncRunner` in `nornir/plugins/runners/__init__.py`, with a docstring stating the cap protects devices rather than the client, and that users fanning out to thousands must raise it explicitly. (research.md D5)
-- [ ] T031 [US3] Log the effective `num_workers` at `debug` on `AsyncRunner.arun` entry in `nornir/plugins/runners/__init__.py`. This is the single most predictable support question the feature generates — a user whose 5000-host run is slow has no other signal that the cap is 20. (FR-017, critique E13)
+- [X] T030 [US3] Add the `num_workers: int = 20` constructor parameter and attribute to `AsyncRunner` in `nornir/plugins/runners/__init__.py`, with a docstring stating the cap protects devices rather than the client, and that users fanning out to thousands must raise it explicitly. (research.md D5)
+- [X] T031 [US3] Log the effective `num_workers` at `debug` on `AsyncRunner.arun` entry in `nornir/plugins/runners/__init__.py`. This is the single most predictable support question the feature generates — a user whose 5000-host run is slow has no other signal that the cap is 20. (FR-017, critique E13)
 
 **Checkpoint**: Concurrency is bounded, configurable, thread-free, and observable.
 
