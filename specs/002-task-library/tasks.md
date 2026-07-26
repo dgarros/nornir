@@ -166,33 +166,33 @@ itself.
 and another only a sync one; assert typed payloads for the first and `ImplementationColourMismatch` for the
 second.
 
-- [ ] **T021** [US2] Add the module-level async wrapper `_alibrary_task(...)`: identical to T017 but
+- [X] **T021** [US2] Add the module-level async wrapper `_alibrary_task(...)`: identical to T017 but
   `async def` and awaiting the implementation. Two wrappers rather than one branching body, because a single
   callable cannot be both colours — `is_async_task` would report one answer and the body would do the other.
   *Ref: FR-015, research D10.*
-- [ ] **T022** [US2] Add `Nornir.arun_task(...)` with a signature **identical** to `run_task`'s. Check
+- [X] **T022** [US2] Add `Nornir.arun_task(...)` with a signature **identical** to `run_task`'s. Check
   `hasattr(self.runner, "arun")` up front and raise the existing `RunnerNotAsyncError` before anything is
   dispatched, mirroring `arun`. Then the same ordered checks as T018, the async wrapper, and
   `await runner.arun(...)` through `_prepare_run` / `_finalize_run`. *Ref: FR-005, FR-006, FR-014.*
-- [ ] **T023** [US2] Compose `ImplementationColourMismatch`'s message: host, task, platform, connection, the
+- [X] **T023** [US2] Compose `ImplementationColourMismatch`'s message: host, task, platform, connection, the
   colour that **is** available, the colour needed, and **both** corrective actions (use the other entry
   point, or install an implementation of the needed colour). *Ref: FR-011, SC-005, data-model §6.*
-- [ ] **T024** [P] [US2] Async tests in `tests/core/test_task_library_async.py` (`@pytest.mark.asyncio`,
+- [X] **T024** [P] [US2] Async tests in `tests/core/test_task_library_async.py` (`@pytest.mark.asyncio`,
   strict mode): async dispatch returns the same result shape and typed payloads as the sync path; a
   sync-only host under `arun_task` raises `ImplementationColourMismatch` **asserted by class, not by message
   text** (SC-005), fails only that host, and leaves **no unawaited coroutine** (assert no
   `RuntimeWarning`); `arun_task` on a sync-only runner raises `RunnerNotAsyncError` before any host runs.
-- [ ] **T025** [P] [US2] Test loop responsiveness (SC-008): a heartbeat coroutine on the caller's loop keeps
+- [X] **T025** [P] [US2] Test loop responsiveness (SC-008): a heartbeat coroutine on the caller's loop keeps
   ticking while `await nr.arun_task(...)` is in flight. And no per-host OS thread is created (SC-009).
   Follow the harness already in `tests/core/test_async.py`.
-- [ ] **T026** [P] [US2] Test the equivalence claim (SC-002): **one** contract and **one** inventory run
+- [X] **T026** [P] [US2] Test the equivalence claim (SC-002): **one** contract and **one** inventory run
   through `run_task` with `ThreadedRunner` and `arun_task` with `AsyncRunner` produce equivalent results,
   with no colour branching in the test's own calling code.
-- [ ] **T027** [P] [US2] Test connection-error passthrough (FR-017): an async implementation whose
+- [X] **T027** [P] [US2] Test connection-error passthrough (FR-017): an async implementation whose
   connection name is already open as a **sync** connection surfaces `ConnectionNotAsync` as that host's
   failed `Result` with its own message intact; likewise `ConnectionLoopMismatchError` for an async
   connection reused under a second `asyncio.run`. The dispatcher must not rewrite or swallow either.
-- [ ] **T028** [P] [US2] Test that Nornir-generated wrappers never trip the runner's colour guard (FR-015):
+- [X] **T028** [P] [US2] Test that Nornir-generated wrappers never trip the runner's colour guard (FR-015):
   neither `SyncTaskOnAsyncRunnerError` nor `AsyncTaskOnSyncRunnerError` fires on a correct
   entry-point/runner pairing. Conversely, `run_task` under `AsyncRunner` **should** raise
   `SyncTaskOnAsyncRunnerError` — the caller used the wrong entry point, and FR-006 wants that surfaced.

@@ -137,6 +137,34 @@ def _library_task(
     return _validate_output(definition, implementation(task, params), task.host)
 
 
+async def _alibrary_task(
+    task: Task,
+    *,
+    definition: "TaskDefinition[InputT, OutputT]",
+    connection: Optional[str],
+    params: InputT,
+) -> OutputT:
+    """
+    The asynchronous twin of :func:`_library_task`, which is what :meth:`Nornir.arun_task` hands to
+    the runner: resolve, await, validate the output, return it.
+
+    Two wrappers rather than one body that branches on colour (FR-015, research D10). A single
+    callable cannot be both colours, so ``is_async_task`` would report one answer while the body did
+    the other — and the runner's own colour guard would then fire on Nornir-generated work.
+
+    Everything else matches :func:`_library_task` exactly, including letting resolution and
+    validation exceptions **propagate**: ``Task.astart`` turns them into this host's failed
+    ``Result`` with the processor hooks and failed-host bookkeeping already right.
+    """
+    implementation = _resolve_implementation(
+        task.host,
+        definition.name,
+        _resolve_connection(task.host, connection),
+        is_async=True,
+    )
+    return _validate_output(definition, await implementation(task, params), task.host)
+
+
 def _resolve_definition(
     task: Union[str, "TaskDefinition[InputT, OutputT]"],
 ) -> "TaskDefinition[InputT, OutputT]":
@@ -394,6 +422,75 @@ class Nornir:
             params=params,
         )
         result = self.runner.run(wrapper_task, run_on)
+        return self._finalize_run(wrapper_task, result, raise_on_error)
+
+    async def arun_task(
+        self,
+        task: Union[str, TaskDefinition[InputT, OutputT]],
+        params: InputT,
+        *,
+        connection: Optional[str] = None,
+        on_missing: str = "skip",
+        raise_on_error: Optional[bool] = None,
+        on_good: bool = True,
+        on_failed: bool = False,
+        name: Optional[str] = None,
+    ) -> AggregatedResult:
+        """
+        Async counterpart of :meth:`run_task`, with an identical signature — exactly as
+        :meth:`arun`'s is to :meth:`run`'s. Call this from inside a running event loop; it resolves
+        an *asynchronous* implementation per host and awaits it.
+
+        Colour is decided by this entry point, never sniffed (FR-006): a host whose
+        ``(platform, connection)`` pair carries only a synchronous implementation fails with
+        :obj:`nornir.core.exceptions.ImplementationColourMismatch`, which names the colour that
+        *is* available — it is not silently bridged, and it does not look like a dispatch miss.
+
+        Arguments: identical to :meth:`run_task`'s, which documents them.
+
+        Raises:
+            :obj:`nornir.core.exceptions.RunnerNotAsyncError`: if the configured runner has no
+              ``arun`` method. Raised before anything is dispatched
+            everything :meth:`run_task` raises
+
+        Returns:
+            :obj:`nornir.core.task.AggregatedResult`: as :meth:`run_task` does
+        """
+        # First, before even the argument checks: a runner that cannot run this at all should not
+        # have produced a task_started, and an AttributeError on `.arun` would tell the user
+        # nothing about which runner to configure instead. Mirrors :meth:`arun`.
+        if not hasattr(self.runner, "arun"):
+            raise RunnerNotAsyncError(self.runner)
+        runner = cast("AsyncRunnerPlugin", self.runner)
+
+        # The same ordered checks run_task makes, for the same reason: everything here happens
+        # before a Task exists, so a bad call never emits a task_started hook it will not follow
+        # with task_completed, and never contacts a device (FR-007, FR-020, FR-024).
+        definition = _resolve_definition(task)
+        _validate_on_missing(on_missing)
+        _validate_params(definition, params)
+        if on_missing == "fail_run":
+            # As in run_task: the preflight coverage pass is T030 (US3), and until it lands the
+            # gate stays *closed*. Accepting "fail_run" and then running unguarded is the one
+            # fail-open mode this feature must not have.
+            raise NotImplementedError(
+                "on_missing='fail_run' is not implemented yet, and this run was not started "
+                "rather than being run unguarded. Use on_missing='skip' and inspect "
+                "result.failed_hosts instead."
+            )
+
+        # Named after the contract, not after the private wrapper, so the two entry points produce
+        # identically-named AggregatedResults for the same task (SC-002).
+        wrapper_task, run_on = self._prepare_run(
+            _alibrary_task,
+            on_good,
+            on_failed,
+            name or definition.name,
+            definition=definition,
+            connection=connection,
+            params=params,
+        )
+        result = await runner.arun(wrapper_task, run_on)
         return self._finalize_run(wrapper_task, result, raise_on_error)
 
     def _prepare_run(

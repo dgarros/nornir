@@ -322,14 +322,23 @@ class ImplementationColourMismatch(TaskLibraryError, NornirAsyncError):
         return _colour(not self.needed_is_async)
 
     def _message(self) -> str:
-        entry_point = "nr.run_task(...)" if self.needed_is_async else "await nr.arun_task(...)"
+        # The two corrective actions are both spelled out (FR-011, SC-005): the run that produced
+        # this had the wrong entry point *or* the wrong package installed, and which one is a
+        # judgement only the reader can make. The install action names the pair again so it is
+        # followable on its own, without re-reading the first half of the sentence.
+        used, other = (
+            ("await nr.arun_task(...)", "nr.run_task(...)")
+            if self.needed_is_async
+            else ("nr.run_task(...)", "await nr.arun_task(...)")
+        )
         return (
             f"Host {self.host!r}: task {self.task!r} is registered for platform "
             f"{self.platform!r} and connection {self.connection!r} in the "
-            f"{self.available_colour} colour only, but this run requires the "
+            f"{self.available_colour} colour only, but '{used}' requires the "
             f"{self.needed_colour} colour. Either run it "
-            f"through the other entry point, '{entry_point}', or install an implementation of "
-            f"task {self.task!r} that is {self.needed_colour}."
+            f"through the other entry point, '{other}', or install an implementation of "
+            f"task {self.task!r} that is {self.needed_colour} for "
+            f"(platform={self.platform!r}, connection={self.connection!r})."
         )
 
 
