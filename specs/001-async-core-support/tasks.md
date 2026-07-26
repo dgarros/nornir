@@ -195,18 +195,18 @@ cross-loop connection hazard in US5 structurally impossible on this path.
 
 ### Tests for User Story 2
 
-- [ ] T041 [P] [US2] `arun` equivalence test in `tests/core/test_async.py` (new file): `await nr.arun(task)` returns the same `AggregatedResult` shape as `nr.run()` for the same task and inventory, with identical `raise_on_error` behaviour on both settings.
-- [ ] T042 [P] [US2] Non-blocking test in `tests/core/test_async.py`: a heartbeat coroutine created on the same loop keeps being scheduled during `await nr.arun(...)`. Assert the tick count **advanced** (`ticks > 1`), never a wall-clock duration. (quickstart Scenario 4, SC-003)
-- [ ] T043 [P] [US2] Sync-runner rejection test in `tests/core/test_async.py`: `await nr.arun(...)` with `ThreadedRunner` configured raises `RunnerNotAsyncError` naming `AsyncRunner`, never a bare `AttributeError`. (quickstart Scenario 5d)
-- [ ] T044 [P] [US2] Cancellation test in `tests/core/test_async.py`: cancelling the task awaiting `arun` propagates to every in-flight host and no host coroutine completes afterwards. This pins the behaviour research.md D5 gets free from `gather`, so it cannot silently regress. (quickstart Scenario 11, spec edge case)
-- [ ] T045 [P] [US2] `aclose_connections` test in `tests/core/test_async.py`: awaiting it from inside a loop closes connections and leaves `host.connections` empty.
+- [X] T041 [P] [US2] `arun` equivalence test in `tests/core/test_async.py` (new file): `await nr.arun(task)` returns the same `AggregatedResult` shape as `nr.run()` for the same task and inventory, with identical `raise_on_error` behaviour on both settings.
+- [X] T042 [P] [US2] Non-blocking test in `tests/core/test_async.py`: a heartbeat coroutine created on the same loop keeps being scheduled during `await nr.arun(...)`. Assert the tick count **advanced** (`ticks > 1`), never a wall-clock duration. (quickstart Scenario 4, SC-003)
+- [X] T043 [P] [US2] Sync-runner rejection test in `tests/core/test_async.py`: `await nr.arun(...)` with `ThreadedRunner` configured raises `RunnerNotAsyncError` naming `AsyncRunner`, never a bare `AttributeError`. (quickstart Scenario 5d)
+- [X] T044 [P] [US2] Cancellation test in `tests/core/test_async.py`: cancelling the task awaiting `arun` propagates to every in-flight host and no host coroutine completes afterwards. This pins the behaviour research.md D5 gets free from `gather`, so it cannot silently regress. (quickstart Scenario 11, spec edge case)
+- [X] T045 [P] [US2] `aclose_connections` test in `tests/core/test_async.py`: awaiting it from inside a loop closes connections and leaves `host.connections` empty.
 
 ### Implementation for User Story 2
 
-- [ ] T046 [US2] Extract `_prepare_run(...) -> tuple[Task, list[Host]]` from `Nornir.run` in `nornir/core/__init__.py`: build the `Task`, dispatch `processors.task_started`, compute `run_on` from `on_good`/`on_failed`, and emit the existing log line. Pure extraction, no behavioural change. (research.md D6)
-- [ ] T047 [US2] Extract `_finalize_run(run_task, result, raise_on_error) -> AggregatedResult` from `Nornir.run` in `nornir/core/__init__.py`: resolve `raise_on_error` against config, either raise or update `data.failed_hosts`, then dispatch `processors.task_completed`. Rewrite `run` as four lines over the two helpers and confirm the existing suite still passes.
-- [ ] T048 [US2] Implement `Nornir.arun` in `nornir/core/__init__.py` with a signature byte-for-byte identical to `run`'s, calling the same two helpers and awaiting `self.runner.arun(...)`. Raise `RunnerNotAsyncError` when the configured runner has no `arun`, naming the configured runner and `AsyncRunner`.
-- [ ] T049 [US2] Implement `Nornir.aclose_connections(on_good=True, on_failed=False)` in `nornir/core/__init__.py` as the async mirror of `close_connections`, sharing the same async inner task added in T039. Deliberately **not** adding `__aenter__`/`__aexit__` — the PRD does not ask for it and `try/finally` covers it (research.md D6).
+- [X] T046 [US2] Extract `_prepare_run(...) -> tuple[Task, list[Host]]` from `Nornir.run` in `nornir/core/__init__.py`: build the `Task`, dispatch `processors.task_started`, compute `run_on` from `on_good`/`on_failed`, and emit the existing log line. Pure extraction, no behavioural change. (research.md D6)
+- [X] T047 [US2] Extract `_finalize_run(run_task, result, raise_on_error) -> AggregatedResult` from `Nornir.run` in `nornir/core/__init__.py`: resolve `raise_on_error` against config, either raise or update `data.failed_hosts`, then dispatch `processors.task_completed`. Rewrite `run` as four lines over the two helpers and confirm the existing suite still passes.
+- [X] T048 [US2] Implement `Nornir.arun` in `nornir/core/__init__.py` with a signature byte-for-byte identical to `run`'s, calling the same two helpers and awaiting `self.runner.arun(...)`. Raise `RunnerNotAsyncError` when the configured runner has no `arun`, naming the configured runner and `AsyncRunner`.
+- [X] T049 [US2] Implement `Nornir.aclose_connections(on_good=True, on_failed=False)` in `nornir/core/__init__.py` as the async mirror of `close_connections`, sharing the same async inner task added in T039. Deliberately **not** adding `__aenter__`/`__aexit__` — the PRD does not ask for it and `try/finally` covers it (research.md D6).
 
 **Checkpoint**: Nornir is embeddable in an async application. **PR #2 (PRD Phase 3) is complete — run `make tests` and ship it.**
 
