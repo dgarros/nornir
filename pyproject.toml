@@ -34,6 +34,17 @@ SimpleInventory = "nornir.plugins.inventory.simple:SimpleInventory"
 # before copying it: protocol reference only, no authentication, no encryption.
 async_echo = "nornir.plugins.connections.echo:AsyncEcho"
 
+# The task-library group, declared so implementation packages have a documented name to publish
+# under. Intentionally empty: core defines the task vocabulary but ships no implementation of it
+# (Constitution II). An implementation package adds, in its own pyproject.toml:
+#
+#     [project.entry-points."nornir.tasks"]
+#     my_vendor = "nornir_myvendor.tasks:IMPLEMENTATIONS"
+#
+# where the target is one @implements-decorated callable or a list/tuple of them, and the name on
+# the left is a human label used in messages only.
+[project.entry-points."nornir.tasks"]
+
 [dependency-groups]
 dev = [
     "decorator",

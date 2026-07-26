@@ -1,0 +1,10 @@
+---
+runner:
+    plugin: threaded
+    options:
+        num_workers: 10
+
+inventory:
+    options:
+        host_file: "task-library/inventory/hosts.yaml"
+        group_file: "task-library/inventory/groups.yaml"

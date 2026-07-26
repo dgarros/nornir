@@ -42,6 +42,7 @@ def _get_defaults(data: Dict[str, Any]) -> Defaults:
         platform=data.get("platform"),
         data=data.get("data"),
         connection_options=_get_connection_options(data.get("connection_options", {})),
+        preferred_connection=data.get("preferred_connection"),
     )
 
 
@@ -59,6 +60,7 @@ def _get_inventory_element(
         groups=data.get("groups"),  # this is a hack, we will convert it later to the correct type
         defaults=defaults,
         connection_options=_get_connection_options(data.get("connection_options", {})),
+        preferred_connection=data.get("preferred_connection"),
     )
 
 

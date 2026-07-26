@@ -5,6 +5,7 @@ import ruamel.yaml
 
 from nornir.core import inventory
 from nornir.core.inventory import Host
+from nornir.plugins.inventory import SimpleInventory
 
 yaml = ruamel.yaml.YAML(typ="safe")
 dir_path = os.path.dirname(os.path.realpath(__file__))
@@ -90,6 +91,7 @@ class Test:
                 "platform": "linux",
                 "port": None,
                 "username": "root",
+                "preferred_connection": None,
             },
             "groups": {
                 "group_1": {
@@ -98,6 +100,7 @@ class Test:
                     "groups": ["parent_group"],
                     "hostname": None,
                     "name": "group_1",
+                    "preferred_connection": None,
                     "password": "from_group1",
                     "platform": None,
                     "port": None,
@@ -112,6 +115,7 @@ class Test:
                     "groups": [],
                     "hostname": None,
                     "name": "group_2",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": None,
                     "port": None,
@@ -123,6 +127,7 @@ class Test:
                     "groups": ["dummy_group", "parent_group"],
                     "hostname": None,
                     "name": "group_3",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": None,
                     "port": None,
@@ -155,6 +160,7 @@ class Test:
                     "groups": [],
                     "hostname": None,
                     "name": "parent_group",
+                    "preferred_connection": None,
                     "password": "from_parent_group",
                     "platform": None,
                     "port": None,
@@ -166,6 +172,7 @@ class Test:
                     "groups": [],
                     "hostname": None,
                     "name": "dummy_group",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": None,
                     "port": None,
@@ -206,6 +213,7 @@ class Test:
                     "groups": ["group_1"],
                     "hostname": "localhost",
                     "name": "dev1.group_1",
+                    "preferred_connection": None,
                     "password": "a_password",
                     "platform": "eos",
                     "port": 65020,
@@ -242,6 +250,7 @@ class Test:
                     "groups": ["group_1"],
                     "hostname": "localhost",
                     "name": "dev2.group_1",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": "junos",
                     "port": 65021,
@@ -262,6 +271,7 @@ class Test:
                     "groups": ["group_2"],
                     "hostname": "localhost",
                     "name": "dev3.group_2",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": "linux",
                     "port": 65022,
@@ -290,6 +300,7 @@ class Test:
                     "groups": ["parent_group", "group_2"],
                     "hostname": "localhost",
                     "name": "dev4.group_2",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": "linux",
                     "port": 65023,
@@ -301,6 +312,7 @@ class Test:
                     "groups": [],
                     "hostname": "localhost",
                     "name": "dev5.no_group",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": "linux",
                     "port": 65024,
@@ -312,6 +324,7 @@ class Test:
                     "groups": ["group_3"],
                     "hostname": "localhost",
                     "name": "dev6.group_3",
+                    "preferred_connection": None,
                     "password": None,
                     "platform": "linux",
                     "port": 65025,
@@ -645,3 +658,119 @@ class Test:
 
         with pytest.raises(ValueError):
             h1.groups.remove(g3)
+
+
+class TestPreferredConnection:
+    """T037 / T038 / FR-013 / US4 acceptance 2 and 5."""
+
+    def test_a_bare_host_leaves_its_fallback_defaults_unshifted(self) -> None:
+        """
+        T037 / research D12. ``Host.__init__`` builds its fallback ``Defaults`` with seven
+        positional arguments, so a new ``Defaults`` parameter placed anywhere but last silently
+        re-points every argument after it. This is the guard on that.
+        """
+        h = inventory.Host(name="host1")
+
+        assert h.preferred_connection is None
+        assert h.defaults.hostname is None
+        assert h.defaults.port is None
+        assert h.defaults.username is None
+        assert h.defaults.password is None
+        assert h.defaults.platform is None
+        assert h.defaults.data == {}
+        assert h.defaults.connection_options == {}
+        assert h.defaults.preferred_connection is None
+
+    def test_defaults_positional_arguments_keep_their_meaning(self) -> None:
+        """
+        The other half of T037, with values that a shift would actually show: seven positional
+        arguments must still land on hostname..connection_options, in that order.
+        """
+        options = {"dummy": inventory.ConnectionOptions(extras={"blah": "blah"})}
+        d = inventory.Defaults(
+            "a_hostname", 22, "a_username", "a_password", "a_platform", {"a_key": 1}, options
+        )
+
+        assert d.hostname == "a_hostname"
+        assert d.port == 22
+        assert d.username == "a_username"
+        assert d.password == "a_password"
+        assert d.platform == "a_platform"
+        assert d.data == {"a_key": 1}
+        assert d.connection_options == options
+        assert d.preferred_connection is None
+
+    def test_it_inherits_from_the_host_then_its_groups_then_the_defaults(self) -> None:
+        defaults = inventory.Defaults(preferred_connection="from_defaults")
+        parent = inventory.Group(
+            name="parent", preferred_connection="from_parent", defaults=defaults
+        )
+        child = inventory.Group(
+            name="child", groups=inventory.ParentGroups([parent]), defaults=defaults
+        )
+        own = inventory.Host(
+            name="own",
+            groups=inventory.ParentGroups([child]),
+            defaults=defaults,
+            preferred_connection="from_host",
+        )
+        from_group = inventory.Host(
+            name="from_group", groups=inventory.ParentGroups([child]), defaults=defaults
+        )
+        from_defaults = inventory.Host(name="from_defaults", defaults=defaults)
+
+        assert own.preferred_connection == "from_host"
+        # child declares none, so the walk continues to its own parent — the existing
+        # extended_groups() ordering, not new resolution code.
+        assert from_group.preferred_connection == "from_parent"
+        assert from_defaults.preferred_connection == "from_defaults"
+
+    def test_it_is_serialised_and_declared_in_the_schema(self) -> None:
+        assert inventory.Host.schema()["preferred_connection"] == "str"
+        assert inventory.Group.schema()["preferred_connection"] == "str"
+        assert inventory.Defaults.schema()["preferred_connection"] == "str"
+        # ConnectionOptions is the one BaseAttributes subclass it must *not* reach.
+        assert "preferred_connection" not in inventory.ConnectionOptions.schema()
+
+        h = inventory.Host(name="h1", preferred_connection="netmiko")
+        assert h.dict()["preferred_connection"] == "netmiko"
+        # ... and round-trips: SimpleInventory reads the same key dict() writes.
+        rebuilt = inventory.Host(
+            name=h.dict()["name"], preferred_connection=h.dict()["preferred_connection"]
+        )
+        assert rebuilt.preferred_connection == "netmiko"
+
+    def test_dict_reports_what_an_element_declares_not_what_it_inherits(self) -> None:
+        """
+        Serialising the inherited value would turn one declaration into one per host, so a
+        round-tripped inventory would no longer be the inventory that was written.
+        """
+        defaults = inventory.Defaults(preferred_connection="from_defaults")
+        group = inventory.Group(name="g1", preferred_connection="from_group", defaults=defaults)
+        h = inventory.Host(name="h1", groups=inventory.ParentGroups([group]), defaults=defaults)
+
+        assert h.preferred_connection == "from_group"
+        assert h.dict()["preferred_connection"] is None
+        assert group.dict()["preferred_connection"] == "from_group"
+        assert defaults.dict()["preferred_connection"] == "from_defaults"
+
+    def test_simple_inventory_reads_it_at_all_three_levels(self) -> None:
+        base = f"{dir_path}/../inventory_data/preferred_connection"
+        inv = SimpleInventory(
+            f"{base}/hosts.yaml", f"{base}/groups.yaml", f"{base}/defaults.yaml"
+        ).load()
+
+        assert inv.hosts["host_own"].preferred_connection == "netmiko"
+        assert inv.hosts["host_from_group"].preferred_connection == "napalm"
+        assert inv.hosts["host_from_defaults"].preferred_connection == "dummy"
+        assert inv.defaults.preferred_connection == "dummy"
+        assert inv.groups["group_with_pref"].preferred_connection == "napalm"
+
+    def test_an_inventory_that_never_mentions_it_is_unchanged(
+        self, inv: inventory.Inventory
+    ) -> None:
+        """FR-021 / SC-010: the shared fixture declares it nowhere, so it reads None everywhere."""
+        assert all(h.preferred_connection is None for h in inv.hosts.values())
+        assert all(g.preferred_connection is None for g in inv.groups.values())
+        assert inv.defaults.preferred_connection is None
+        assert all(h.dict()["preferred_connection"] is None for h in inv.hosts.values())

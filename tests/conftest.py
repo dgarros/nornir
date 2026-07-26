@@ -1,5 +1,6 @@
 import os
-from typing import Any, Dict, List, Type, TypeVar, Union
+from importlib import metadata
+from typing import Any, Dict, Iterator, List, Tuple, Type, TypeVar, Union
 
 import pytest
 import ruamel.yaml
@@ -15,6 +16,7 @@ from nornir.core.inventory import (
     Inventory,
     ParentGroups,
 )
+from nornir.core.plugins.tasks import TASKS_PLUGIN_PATH, TaskPluginRegister
 from nornir.core.state import GlobalState
 from nornir.core.task import AggregatedResult, Task
 
@@ -133,3 +135,31 @@ def nornir() -> Nornir:
 def reset_data() -> None:
     global_data.dry_run = True
     global_data.reset_failed_hosts()
+
+
+@pytest.fixture(scope="function", autouse=True)
+def clean_task_registry() -> Iterator[None]:
+    """
+    Empties the task register around every test.
+
+    ``TaskPluginRegister`` is a module-level singleton and ``InitNornir`` calls its
+    ``auto_register()``, so anything a test registers — by hand or by publishing an entry point —
+    would otherwise stay visible to every test that runs after it. Autouse and unconditional
+    because nothing outside the task-library tests reads this register, so there is no state here
+    for another test to depend on.
+    """
+    TaskPluginRegister.deregister_all()
+    yield
+    TaskPluginRegister.deregister_all()
+
+
+@pytest.fixture(scope="session")
+def task_entry_points_at_session_start() -> Tuple[str, ...]:
+    """
+    The ``nornir.tasks`` entry points visible before any test has run.
+
+    Snapshotted at session setup rather than read on demand: a test may publish an entry point of
+    its own (``tests/core/test_task_library.py`` does), and a later read would then depend on test
+    ordering.
+    """
+    return tuple(ep.name for ep in metadata.entry_points(group=TASKS_PLUGIN_PATH))

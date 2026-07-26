@@ -14,6 +14,7 @@ Starting with nornir3 some plugins need to be registered in order to be used. In
 * transform functions
 * connection plugins
 * runners
+* task implementations
 
 To do so you can use `entry points <https://setuptools.readthedocs.io/en/latest/setuptools.html#dynamic-discovery-of-services-and-plugins>`_ or programmatically.
 
@@ -42,6 +43,7 @@ Where PATH is:
 * ``nornir.plugins.transform_function`` - for transform functions
 * ``nornir.plugins.runners`` - for runners
 * ``nornir.plugins.connections`` - for connection plugins
+* ``nornir.tasks`` - for task implementations (see `Task implementations`_ below; the name has no ``plugins.`` in it because task names occupy their own namespace)
 
 Where NAME is the way you want to refer to it later on and ``path.to:Plugin`` the import path. For instance::
 
@@ -203,6 +205,89 @@ Two things that are easy to get wrong, both of which ``AsyncRunner`` gets right 
 
 * Build loop-bound objects such as ``asyncio.Semaphore`` **inside** ``arun``, never in ``__init__``. They bind to the loop that is running when they are created, so one built in ``__init__`` is tied to a dead loop on the second run.
 * If ``run`` owns the loop, close the async connections opened under it before it is torn down. ``arun`` must **not** do this: its caller owns the loop, and holding connections across calls is the supported pattern there.
+
+Task implementations
+--------------------
+
+A task implementation is a plugin that implements one *task contract* for one ``(platform, connection)`` pair, so that a user can call ``nr.run_task(get_config, ...)`` over a mixed fleet without writing an ``if host.platform == ...`` ladder. See :doc:`../howto/task-library` for the user-facing guide; this section is for the *authors* of implementation packages.
+
+Authoring an implementation
+___________________________
+
+An implementation is an ordinary callable taking ``(task, params)`` and returning an instance of the contract's ``output_model``, decorated with :obj:`nornir.core.tasks.implements`. There are two colours, and they satisfy two **sibling** protocols: :obj:`nornir.core.tasks.TaskImplementation` and :obj:`nornir.core.tasks.AsyncTaskImplementation`.
+
+Synchronous — get the transport through ``task.host.get_connection(...)``::
+
+    from nornir.core.task import Task
+    from nornir.core.tasks import implements
+
+    @implements(get_config, platform="ios", connection="napalm")
+    def get_config_ios(task: Task, params: GetConfigInput) -> GetConfigOutput:
+        conn = task.host.get_connection("napalm", task.nornir.config)
+        return GetConfigOutput(config=conn.get_config()[params.source], source=params.source)
+
+Asynchronous — ``await task.host.aget_connection(...)``, and never block the event loop::
+
+    @implements(get_config, platform="eos", connection="napalm")
+    async def aget_config_eos(task: Task, params: GetConfigInput) -> GetConfigOutput:
+        conn = await task.host.aget_connection("napalm", task.nornir.config)
+        raw = await conn.get_config()
+        return GetConfigOutput(config=raw[params.source], source=params.source)
+
+The parameter lists are identical, in the same order, so porting between colours is ``def`` → ``async def`` plus ``await`` and nothing else. The two protocols are siblings for the same reason ``ConnectionPlugin`` and ``AsyncConnectionPlugin`` are — see `Why a sibling protocol and not optional members`_ above — and for one more: during the migration to async, shipping a single colour is the common case, so a single protocol carrying both members would make almost every real implementation non-conforming under mypy.
+
+**Colour is never declared.** ``@implements`` has no ``colour`` argument: it is derived from the callable itself at registration time by :obj:`nornir.core.task.is_async_task`. A declared colour would be a second source of truth that can disagree with the function, and the disagreement would only surface at device-contact time. Registering the same ``(platform, connection)`` pair in both colours is not a conflict — it is how a package ships both.
+
+The decorator returns the function **unchanged**, with ``nornir_task_name`` / ``nornir_platform`` / ``nornir_connection`` attached, so it stays directly callable and directly unit-testable without going anywhere near the registry. Raising fails that host only: the exception becomes a failed :obj:`nornir.core.task.Result` through the ordinary path.
+
+What a model must provide
+_________________________
+
+A contract is a :obj:`nornir.core.tasks.TaskDefinition` — a name, an ``input_model`` and an ``output_model``. Core imports no model library and asks exactly **two** capabilities of those models:
+
+1. **Constructing the model raises when given invalid data.** Core never constructs one — the *caller* constructs the input, the *implementation* constructs the output — so field-level validation is the model's job and happens in the code that owns the field names.
+2. **``isinstance(value, Model)`` is meaningful.** That is the check core actually performs, on both ends: ``params`` against ``input_model``, and the returned value against ``output_model``.
+
+A standard-library ``@dataclass`` satisfies both, and so does a Pydantic ``BaseModel``. Nornir does not depend on Pydantic; that choice belongs to the task author.
+
+.. warning::
+
+   ``TypedDict`` is **not supported**. It satisfies neither capability: it is not a runtime class, so there is nothing to construct that could reject bad data, and it fails ``isinstance`` outright (``TypeError: TypedDict does not support instance and class checks``).
+
+Keep output models cheap to construct and cheap to validate. On the async path both happen on the caller's event-loop thread, inside the host's coroutine, so an expensive deep model over a full running configuration delays every other coroutine while it is built. Prefer a plain string field for a large blob and parse it after the run.
+
+Publishing through the ``nornir.tasks`` entry point
+___________________________________________________
+
+Implementations register through a new entry-point group, ``nornir.tasks``, in the usual way::
+
+    [project.entry-points."nornir.tasks"]
+    my-vendor = "nornir_myvendor.tasks:IMPLEMENTATIONS"
+
+An entry point's target is either one implementation or a **list or tuple** of them, so a package can publish its whole set through a single entry point. The entry-point *name* is a label used in error messages only — identity comes from the attributes the decorator attached, never from that string.
+
+:obj:`nornir.init_nornir.InitNornir` calls ``auto_register()`` on the group, so installing the package is the only step a user takes; no calling code changes. Programmatic registration is also available, and is what tests and notebooks use::
+
+    from nornir.core.plugins.tasks import TaskPluginRegister
+
+    TaskPluginRegister.register_task(get_config)      # the contract, once
+    TaskPluginRegister.register(get_config_ios)       # each implementation
+
+Contracts and implementations live in :obj:`nornir.core.plugins.tasks.TaskPluginRegister`, which owns its own storage rather than inheriting :obj:`nornir.core.plugins.register.PluginRegister`'s. ``PluginRegister`` declares ``available`` as a *class* attribute, so every register in the process shares one namespace — a task called ``threaded`` would collide with the ``threaded`` runner. Task names get a namespace of their own instead.
+
+Registration is setup-time only
+_______________________________
+
+Registration is a **setup-time** activity: at import, or during initialisation, before a run starts. Reads during a run are plain dict lookups and are safe under the threaded and the async runner alike. **Mutating the registry while a run is in flight is unsupported** — exactly as it is for every existing nornir register (inventory plugins, transform functions, connection plugins, runners). Nothing stops you at runtime; there is simply no guarantee about what a run half-way through dispatch will see.
+
+Trust model
+___________
+
+.. danger::
+
+   Installing an implementation package carries the **same trust model as installing a connection plugin**. It puts third-party code in your import path, that code executes during initialisation, and an implementation receives the host's resolved credentials through the connection it opens.
+
+That is not a new exposure — it is precisely the existing connection-plugin arrangement — but the ``nornir.tasks`` group is a new route into that position, so it is worth stating plainly. Vet an implementation package exactly as carefully as you vet the transport it drives.
 
 Processors
 ----------

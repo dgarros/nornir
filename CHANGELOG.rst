@@ -68,6 +68,95 @@ including the rejected alternatives, is ``docs/adr/0001-async-support.md``; the 
 - Added ``ConnectionNotSync``, its mirror image: ``open_connection`` and ``close_connection`` raise
   it for an async-only plugin instead of a bare ``AttributeError``.
 
+The task library. Also **additive and MINOR-eligible**: no existing signature changes, no existing
+behaviour changes, ``nr.run()`` is untouched, and core takes no new runtime dependency — the contract
+asks of a model only what a standard-library ``@dataclass`` already provides, so a task author may use
+Pydantic and core need not know. A named task contract is declared once, implementations register
+themselves for one ``(platform, connection)`` pair each, and nornir dispatches per host — which is
+what removes the ``if host.platform == ...`` ladder from a user's task. The user-facing guide is
+``docs/howto/task-library.ipynb``; implementation authors want the "Task implementations" section of
+``docs/plugins/index.rst``.
+
+**Contracts and implementations**
+
+- Added ``nornir.core.tasks``: ``TaskDefinition`` (a name, an ``input_model`` and an ``output_model``,
+  generic on both — passing the definition rather than the task name is what makes mypy check the
+  ``params`` argument at the call site, while the *output* side is a runtime guarantee: the payload is
+  ``isinstance``-checked against ``output_model``, and ``Result.result`` remains ``Any`` to a type
+  checker), the sibling protocols ``TaskImplementation``
+  and ``AsyncTaskImplementation``, and the ``@implements(task, platform=..., connection=...)``
+  decorator. Two protocols rather than one carrying both members, for the same reason
+  ``ConnectionPlugin``/``AsyncConnectionPlugin`` are siblings: ``typing.Protocol`` has no optional
+  member, and shipping a single colour is the common case during the migration to async.
+- ``@implements`` takes **no colour argument**. Colour is derived from the callable at registration
+  time, so a decorator typo cannot mis-file an implementation and a declaration cannot disagree with
+  the function. The decorator returns the function unchanged, with three identifying attributes
+  attached, so it stays directly callable and directly testable. Those attributes hold one value
+  each, so **stacking** ``@implements`` on a single callable raises ``ValueError`` naming both
+  colliding pairs instead of silently keeping only the outermost one: write one function per
+  ``(platform, connection)`` pair, delegating to a shared helper if they share a body.
+- Core requires exactly two capabilities of a model: constructing it rejects invalid data, and
+  ``isinstance`` against it is meaningful. ``TypedDict`` satisfies neither and is unsupported.
+
+**Registry**
+
+- Added ``nornir.core.plugins.tasks`` with ``TaskRegister`` and the ``TaskPluginRegister`` singleton,
+  and the new ``nornir.tasks`` entry-point group. An entry point's target may be one implementation or
+  a list/tuple of them, so a package publishes its whole set through a single entry point.
+  ``InitNornir`` calls ``auto_register()``, so installing an implementation package needs no
+  calling-code change.
+- ``TaskRegister`` owns its own storage rather than inheriting ``PluginRegister``'s, whose
+  ``available`` is a *class* attribute shared by every register in the process. Task names therefore
+  get their own namespace, and a task called ``threaded`` does not collide with the ``threaded``
+  runner. Registration is setup-time; reads during a run are safe, mutating the registry mid-run is
+  unsupported, exactly as for every existing register.
+
+**Entry points**
+
+- Added ``Nornir.run_task`` and ``Nornir.arun_task``, with identical signatures. Both take ``params``
+  as a **single already-constructed model instance** rather than ``**kwargs``, because these methods
+  have keyword parameters of their own and ``**kwargs`` would make an input field called ``name`` or
+  ``connection`` permanently unreachable. Both return an ordinary ``AggregatedResult``, so ``failed``,
+  ``failed_hosts`` and ``raise_on_error()`` behave as they always have, and each ``Result.result`` is
+  an instance of the contract's ``output_model``.
+- Colour is decided by the entry point and never sniffed: ``run_task`` resolves a synchronous
+  implementation, ``arun_task`` an asynchronous one. Each rejects the runner it cannot use *before*
+  anything is dispatched — ``arun_task`` with ``RunnerNotAsyncError`` on a runner that has no
+  ``arun``, ``run_task`` with ``SyncTaskOnAsyncRunnerError`` on one that has, whose message names
+  ``arun_task`` rather than nornir's private wrapper. Nothing runs, and no ``task_started`` hook
+  fires without its ``task_completed``. ``nr.run()``'s own message and behaviour are unchanged.
+- The INFO line that announces a run reports the *type* of the ``params`` model for these two entry
+  points, never its repr: a task's input is exactly where a credential or a config payload lives.
+  ``nr.run()`` still logs its kwargs as it always has.
+- ``on_missing`` selects what an uncovered host does: ``"skip"`` (the default) lets it fail
+  individually — the host is *not* omitted from the run — and ``"fail_run"`` aborts before any device
+  is contacted. It is validated against those two values and raises ``ValueError`` on anything else
+  rather than falling back to the permissive default.
+- Added ``preferred_connection`` to ``Host``, ``Group`` and ``Defaults``, inherited through the same
+  machinery as ``platform`` and ``hostname``. Connection precedence for a library task is: the
+  run-level ``connection=`` argument, then the host's resolved ``preferred_connection``, then a
+  graceful per-host failure.
+
+**Exceptions**
+
+- Added the ``TaskLibraryError`` family: ``NoImplementationRegistered``,
+  ``ImplementationColourMismatch``, ``NoConnectionForHost``, ``TaskOutputValidationError`` and
+  ``TaskCoverageError``, plus the ``CoverageGap`` dataclass. The first two are distinguishable **by
+  class**, not by message text. ``NoImplementationRegistered`` lists the
+  ``(platform, connection, colour)`` triples that *are* registered for the task name;
+  ``ImplementationColourMismatch`` names the colour that is available and both corrective actions, and
+  also inherits from ``NornirAsyncError`` so ``except NornirAsyncError`` catches every colour problem
+  in one place. ``TaskOutputValidationError`` reports the received *type*, never the received value,
+  which would put device configuration into a log.
+- ``TaskCoverageError.uncovered`` is a ``{host: CoverageGap}`` map, with ``kind`` one of
+  ``"not_registered"``, ``"wrong_colour"`` or ``"no_connection"``. The preflight walks the hosts
+  through the same resolution helpers dispatch uses, so a coverage report cannot disagree with what the
+  run would have done.
+
+**Known ceiling.** Output-model construction and validation run on the caller's event-loop thread on
+the async path, so an expensive deep model delays other coroutines while it is built. Keep output
+models cheap, or keep large payloads as plain string fields.
+
 3.5.0 - January 8 2025
 ----------------------
 

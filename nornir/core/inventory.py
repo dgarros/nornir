@@ -126,7 +126,7 @@ class ParentGroups(List["Group"]):
 
 
 class InventoryElement(BaseAttributes):
-    __slots__ = ("connection_options", "data", "groups")
+    __slots__ = ("connection_options", "data", "groups", "preferred_connection")
 
     def __init__(
         self,
@@ -138,10 +138,14 @@ class InventoryElement(BaseAttributes):
         groups: Optional[ParentGroups] = None,
         data: Optional[Dict[str, Any]] = None,
         connection_options: Optional[Dict[str, ConnectionOptions]] = None,
+        preferred_connection: Optional[str] = None,
     ) -> None:
         self.groups = groups or ParentGroups()
         self.data = data or {}
         self.connection_options = connection_options or {}
+        # Not on BaseAttributes: ConnectionOptions inherits from it too, and a preferred
+        # connection *per connection* is meaningless (research D12).
+        self.preferred_connection = preferred_connection
         super().__init__(
             hostname=hostname,
             port=port,
@@ -156,6 +160,7 @@ class InventoryElement(BaseAttributes):
             "groups": ["$group_name"],
             "data": {"$key": "$value"},
             "connection_options": {"$connection_type": ConnectionOptions.schema()},
+            "preferred_connection": "str",
             **super().schema(),
         }
 
@@ -164,6 +169,10 @@ class InventoryElement(BaseAttributes):
             "groups": [g.name for g in self.groups],
             "data": self.data,
             "connection_options": {k: v.dict() for k, v in self.connection_options.items()},
+            # object.__getattribute__, as BaseAttributes.dict() does for the same reason:
+            # preferred_connection is inheritable, and serialising a group's or the defaults'
+            # value onto every host would turn one declaration into N on the way out.
+            "preferred_connection": object.__getattribute__(self, "preferred_connection"),
             **super().dict(),
         }
 
@@ -208,7 +217,7 @@ class InventoryElement(BaseAttributes):
 
 
 class Defaults(BaseAttributes):
-    __slots__ = ("connection_options", "data")
+    __slots__ = ("connection_options", "data", "preferred_connection")
 
     def __init__(
         self,
@@ -219,9 +228,14 @@ class Defaults(BaseAttributes):
         platform: Optional[str] = None,
         data: Optional[Dict[str, Any]] = None,
         connection_options: Optional[Dict[str, ConnectionOptions]] = None,
+        # Appended *after* connection_options and never before it: Host.__init__ and
+        # Inventory.__init__ both build their fallback Defaults with seven positional
+        # arguments, which an earlier parameter would silently mis-assign (research D12).
+        preferred_connection: Optional[str] = None,
     ) -> None:
         self.data = data or {}
         self.connection_options = connection_options or {}
+        self.preferred_connection = preferred_connection
         super().__init__(
             hostname=hostname,
             port=port,
@@ -235,6 +249,7 @@ class Defaults(BaseAttributes):
         return {
             "data": {"$key": "$value"},
             "connection_options": {"$connection_type": ConnectionOptions.schema()},
+            "preferred_connection": "str",
             **super().schema(),
         }
 
@@ -242,6 +257,7 @@ class Defaults(BaseAttributes):
         return {
             "data": self.data,
             "connection_options": {k: v.dict() for k, v in self.connection_options.items()},
+            "preferred_connection": self.preferred_connection,
             **super().dict(),
         }
 
@@ -261,6 +277,10 @@ class Host(InventoryElement):
         data: Optional[Dict[str, Any]] = None,
         connection_options: Optional[Dict[str, ConnectionOptions]] = None,
         defaults: Optional[Defaults] = None,
+        # Keyword-only: Host.__init__ already takes ten positional arguments, and an eleventh
+        # positional slot is a worse API than a named one. Nothing existing moves.
+        *,
+        preferred_connection: Optional[str] = None,
     ) -> None:
         self.name = name
         self.defaults = defaults or Defaults(None, None, None, None, None, None, None)
@@ -281,6 +301,7 @@ class Host(InventoryElement):
             groups=groups,
             data=data,
             connection_options=connection_options,
+            preferred_connection=preferred_connection,
         )
 
     def extended_data(self) -> Dict[str, Any]:
@@ -370,7 +391,14 @@ class Host(InventoryElement):
             raise
 
     def __getattribute__(self, name: str) -> Any:
-        if name not in ("hostname", "port", "username", "password", "platform"):
+        if name not in (
+            "hostname",
+            "port",
+            "username",
+            "password",
+            "platform",
+            "preferred_connection",
+        ):
             return object.__getattribute__(self, name)
         v = object.__getattribute__(self, name)
         if v is None:
