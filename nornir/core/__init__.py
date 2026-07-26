@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import types
 from typing import Any, Callable, Dict, Generator, List, Optional, Type, cast
@@ -19,15 +18,9 @@ def close_connections_task(task: Task) -> None:
 
 
 async def aclose_connections_task(task: Task) -> None:
-    # ponytail: deliberately reuses the *synchronous* close. The async connection
-    # protocol (Host.aclose_connections) does not exist yet; when it lands, this
-    # becomes `await task.host.aclose_connections()` and the sleep goes away.
-    # Correct as it stands — there are no async connections to close yet, and
-    # closing a sync one is a synchronous operation. The 'async def' wrapper exists
-    # so this task's colour matches the configured runner; the yield keeps it from
-    # monopolising the loop while closing every host in turn.
-    await asyncio.sleep(0)
-    close_connections_task(task)
+    # The 'async def' wrapper exists so this task's colour matches the configured runner.
+    # aclose_connections closes sync connections too, so a mixed cache is handled here.
+    await task.host.aclose_connections()
 
 
 class Nornir:

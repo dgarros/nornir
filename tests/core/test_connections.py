@@ -1,3 +1,5 @@
+import asyncio
+import weakref
 from typing import Any, Dict, Optional
 
 import pytest
@@ -6,10 +8,13 @@ from nornir.core import Nornir
 from nornir.core.configuration import Config
 from nornir.core.exceptions import (
     ConnectionAlreadyOpen,
+    ConnectionLoopMismatchError,
+    ConnectionNotAsync,
     ConnectionNotOpen,
     PluginAlreadyRegistered,
     PluginNotRegistered,
 )
+from nornir.core.inventory import Host
 from nornir.core.plugins.connections import ConnectionPluginRegister
 from nornir.core.task import Task
 
@@ -40,6 +45,37 @@ class DummyConnectionPlugin:
 
 class AnotherDummyConnectionPlugin(DummyConnectionPlugin):
     pass
+
+
+class AsyncDummyConnectionPlugin:
+    """
+    Toy async-only plugin: it implements ``AsyncConnectionPlugin`` and nothing else, which is
+    what makes it a useful stand-in for a third-party async plugin.
+    """
+
+    async def aopen(
+        self,
+        hostname: Optional[str],
+        username: Optional[str],
+        password: Optional[str],
+        port: Optional[int],
+        platform: Optional[str],
+        extras: Optional[Dict[str, Any]] = None,
+        configuration: Optional[Config] = None,
+    ) -> None:
+        await asyncio.sleep(0)
+        self.connection = True
+        self.hostname = hostname
+        self.username = username
+        self.password = password
+        self.port = port
+        self.platform = platform
+        self.extras = extras
+        self.configuration = configuration
+
+    async def aclose(self) -> None:
+        await asyncio.sleep(0)
+        self.connection = False
 
 
 class FailedConnection(Exception):
@@ -252,3 +288,90 @@ class TestConnectionPluginsRegistration:
     def test_nonexistent_plugin(self) -> None:
         with pytest.raises(PluginNotRegistered):
             ConnectionPluginRegister.get_plugin("nonexistent_dummy")
+
+
+class TestAsyncConnections:
+    def setup_method(self) -> None:
+        ConnectionPluginRegister.deregister_all()
+        # Both colours go into the one registry — that is the whole point of the sibling
+        # protocol. `sync_dummy` implements only open/close; `async_dummy` only aopen/aclose.
+        ConnectionPluginRegister.register("sync_dummy", DummyConnectionPlugin)
+        ConnectionPluginRegister.register("async_dummy", AsyncDummyConnectionPlugin)
+
+    def teardown_method(self) -> None:
+        ConnectionPluginRegister.deregister_all()
+        ConnectionPluginRegister.auto_register()
+
+    @pytest.mark.asyncio
+    async def test_sync_plugin_is_unbroken(self) -> None:
+        """A plugin implementing only open/close still registers and still works (FR-004)."""
+        host = Host(name="dev1")
+        config = Config()
+
+        assert ConnectionPluginRegister.get_plugin("sync_dummy") is DummyConnectionPlugin
+        assert host.get_connection("sync_dummy", config) is True
+        host.close_connection("sync_dummy")
+        assert host.connections == {}
+
+        with pytest.raises(ConnectionNotAsync, match="sync_dummy"):
+            await host.aget_connection("sync_dummy", config)
+
+    @pytest.mark.asyncio
+    async def test_async_connection_is_cached(self) -> None:
+        host = Host(name="dev1")
+        config = Config()
+
+        assert await host.aget_connection("async_dummy", config) is True
+        conn_obj = host.connections["async_dummy"]
+        assert await host.aget_connection("async_dummy", config) is True
+        assert host.connections["async_dummy"] is conn_obj
+
+    @pytest.mark.asyncio
+    async def test_already_open_and_not_open_semantics(self) -> None:
+        """One cache for both colours, so the existing semantics carry over unchanged."""
+        host = Host(name="dev1")
+        config = Config()
+
+        await host.aopen_connection("async_dummy", config)
+        with pytest.raises(ConnectionAlreadyOpen):
+            await host.aopen_connection("async_dummy", config)
+
+        # Opening "x" sync and then async conflicts too — colour does not create a namespace.
+        host.open_connection("sync_dummy", config)
+        with pytest.raises(ConnectionAlreadyOpen):
+            await host.aopen_connection("sync_dummy", config)
+
+        with pytest.raises(ConnectionNotOpen):
+            await host.aclose_connection("never_opened")
+
+    @pytest.mark.asyncio
+    async def test_mixed_cache_closes_correctly(self) -> None:
+        host = Host(name="dev1")
+        config = Config()
+
+        await host.aopen_connection("async_dummy", config)
+        host.open_connection("sync_dummy", config)
+        async_conn = host.connections["async_dummy"]
+        sync_conn = host.connections["sync_dummy"]
+
+        await host.aclose_connections()
+
+        assert host.connections == {}
+        assert async_conn.connection is False
+        assert sync_conn.connection is False
+
+    def test_cross_loop_reuse_raises(self) -> None:
+        """
+        Stays a *sync* test on purpose: it needs two distinct event loops, and a single
+        pytest-asyncio test only ever has one. (quickstart Scenario 8b, FR-015)
+        """
+        host = Host(name="dev1")
+        config = Config()
+
+        asyncio.run(host.aopen_connection("async_dummy", config))
+
+        # The loop record must be weak, or every closed loop is pinned for the process lifetime.
+        assert isinstance(host._connection_loops["async_dummy"], weakref.ref)
+
+        with pytest.raises(ConnectionLoopMismatchError, match="arun"):
+            asyncio.run(host.aget_connection("async_dummy", config))

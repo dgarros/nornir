@@ -27,6 +27,39 @@ class ConnectionNotOpen(ConnectionException):
     """
 
 
+class ConnectionNotAsync(ConnectionException):
+    """
+    Raised when a connection is requested asynchronously but the registered plugin only
+    implements the synchronous
+    :obj:`nornir.core.plugins.connections.ConnectionPlugin` protocol.
+    """
+
+    # The message lives in __str__ rather than being passed to Exception.__init__: this family's
+    # constructor signature is fixed by ConnectionException, and BaseException.__new__ has already
+    # set args to (connection,), which every existing Connection* exception relies on.
+    def __str__(self) -> str:
+        return (
+            f"Connection {self.connection!r} is synchronous: its plugin does not implement "
+            f"'aopen'. Use host.get_connection({self.connection!r}, ...) for this plugin, or "
+            f"implement the AsyncConnectionPlugin protocol (aopen/aclose) on it."
+        )
+
+
+class ConnectionLoopMismatchError(ConnectionException):
+    """
+    Raised when a cached async connection is reached from a different event loop than the one it
+    was opened under. Awaiting it there would hang or fail with an opaque ``RuntimeError``.
+    """
+
+    def __str__(self) -> str:
+        return (
+            f"Connection {self.connection!r} was opened under a different event loop and cannot "
+            f"be reused from this one. nr.run() creates and closes a loop per call; to reuse "
+            f"connections across calls, drive them from a single loop you own with "
+            f"'await nr.arun(...)', or reopen the connection in this loop."
+        )
+
+
 class PluginAlreadyRegistered(Exception):
     """
     Raised when trying to register an already registered plugin

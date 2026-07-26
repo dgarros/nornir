@@ -254,7 +254,9 @@ max-complexity = 10
 max-args = 11
 max-branches = 16
 max-positional-args = 10
-max-public-methods = 22
+# Sized to fit `Host`, which gained aget_connection / aopen_connection / aclose_connection /
+# aclose_connections — four public methods mandated by the async connection contract.
+max-public-methods = 26
 max-returns = 11
 
 [tool.ruff.lint.per-file-ignores]

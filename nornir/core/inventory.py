@@ -1,3 +1,5 @@
+import asyncio
+import weakref
 from typing import (
     Any,
     Dict,
@@ -11,11 +13,21 @@ from typing import (
     TypeVar,
     Union,
     ValuesView,
+    cast,
 )
 
 from nornir.core.configuration import Config
-from nornir.core.exceptions import ConnectionAlreadyOpen, ConnectionNotOpen
-from nornir.core.plugins.connections import ConnectionPlugin, ConnectionPluginRegister
+from nornir.core.exceptions import (
+    ConnectionAlreadyOpen,
+    ConnectionLoopMismatchError,
+    ConnectionNotAsync,
+    ConnectionNotOpen,
+)
+from nornir.core.plugins.connections import (
+    AsyncConnectionPlugin,
+    ConnectionPlugin,
+    ConnectionPluginRegister,
+)
 
 HostOrGroup = TypeVar("HostOrGroup", "Host", "Group")
 
@@ -234,7 +246,7 @@ class Defaults(BaseAttributes):
 
 
 class Host(InventoryElement):
-    __slots__ = ("connections", "defaults", "name")
+    __slots__ = ("_connection_loops", "connections", "defaults", "name")
 
     def __init__(
         self,
@@ -251,7 +263,14 @@ class Host(InventoryElement):
     ) -> None:
         self.name = name
         self.defaults = defaults or Defaults(None, None, None, None, None, None, None)
-        self.connections: Dict[str, ConnectionPlugin] = {}
+        # One cache for both colours of connection, so ConnectionAlreadyOpen / ConnectionNotOpen
+        # semantics carry over unchanged: opening "x" sync then async still conflicts.
+        self.connections: Dict[str, Union[ConnectionPlugin, AsyncConnectionPlugin]] = {}
+        # Which event loop each *async* connection was opened under (FR-015, research.md D11).
+        # A weak reference, never a strong one — a strong reference would pin every closed loop
+        # in memory for the lifetime of the process. Sync connections have no loop affinity and
+        # are not recorded here.
+        self._connection_loops: Dict[str, weakref.ref[asyncio.AbstractEventLoop]] = {}
         super().__init__(
             hostname=hostname,
             port=port,
@@ -515,7 +534,10 @@ class Host(InventoryElement):
             raise ConnectionAlreadyOpen(conn_name)
 
         plugin = ConnectionPluginRegister.get_plugin(conn_name)
-        conn_obj = plugin()
+        # The register holds both colours of plugin; this is the sync path, so narrow to the sync
+        # protocol. Behaviour is unchanged — a plugin without `open` raised AttributeError before
+        # this cast existed and still does.
+        conn_obj = cast("ConnectionPlugin", plugin())
         if default_to_host_attributes:
             conn_params = self.get_connection_parameters(conn_name)
             hostname = hostname if hostname is not None else conn_params.hostname
@@ -544,14 +566,151 @@ class Host(InventoryElement):
             raise ConnectionNotOpen(conn_name)
 
         conn_obj = self.connections.pop(conn_name)
+        self._connection_loops.pop(conn_name, None)
         if conn_obj is not None:
-            conn_obj.close()
+            # The cache holds both colours; this is the sync path. An async-only connection has
+            # no `close()`, which is the caller's mistake — use aclose_connection() for those.
+            cast("ConnectionPlugin", conn_obj).close()
 
     def close_connections(self) -> None:
         # Decouple deleting dictionary elements from iterating over connections dict
         existing_conns = list(self.connections.keys())
         for connection in existing_conns:
             self.close_connection(connection)
+
+    async def aget_connection(self, connection: str, configuration: Config) -> Any:
+        """
+        Async counterpart of :meth:`get_connection`, with one addition: a cached async
+        connection is only returned if it belongs to the event loop that is running now.
+
+        Raises:
+            :obj:`nornir.core.exceptions.ConnectionLoopMismatchError`: if the cached connection
+              was opened under a different event loop
+            :obj:`nornir.core.exceptions.ConnectionNotAsync`: if the plugin has no ``aopen``
+
+        Arguments:
+            connection: Name of the connection, for instance, netmiko, paramiko, napalm...
+
+        Returns:
+            An already established connection
+        """
+        # ponytail: known ceiling — the membership test below and the insert in
+        # aopen_connection are separated by an `await`, so two coroutines calling
+        # aget_connection for the same host and connection name both open one and the loser
+        # gets ConnectionAlreadyOpen. Concurrent aget_connection per host+name is unsupported.
+        # The upgrade path is a per-host asyncio.Lock — deliberately not taken, because it would
+        # put loop-bound state on Host, which is exactly the cross-loop bug the loop check below
+        # exists to catch (research.md D11).
+        if connection not in self.connections:
+            conn = self.get_connection_parameters(connection)
+            await self.aopen_connection(
+                connection=connection,
+                configuration=configuration,
+                hostname=conn.hostname,
+                port=conn.port,
+                username=conn.username,
+                password=conn.password,
+                platform=conn.platform,
+                extras=conn.extras,
+            )
+        else:
+            self._check_connection_loop(connection)
+        return self.connections[connection].connection
+
+    def _check_connection_loop(self, connection: str) -> None:
+        """
+        Verify a cached async connection belongs to the running event loop. Sync connections
+        carry no loop record and never trip this.
+        """
+        loop_ref = self._connection_loops.get(connection)
+        if loop_ref is not None and loop_ref() is not asyncio.get_running_loop():
+            raise ConnectionLoopMismatchError(connection)
+
+    async def aopen_connection(
+        self,
+        connection: str,
+        configuration: Config,
+        hostname: Optional[str] = None,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        port: Optional[int] = None,
+        platform: Optional[str] = None,
+        extras: Optional[Dict[str, Any]] = None,
+        default_to_host_attributes: bool = True,
+    ) -> AsyncConnectionPlugin:
+        """
+        Async counterpart of :meth:`open_connection`. Identical in every respect except that it
+        awaits :meth:`AsyncConnectionPlugin.aopen` instead of calling
+        :meth:`ConnectionPlugin.open` — inventory precedence resolution is colour-blind and is
+        reused verbatim.
+
+        Raises:
+            :obj:`nornir.core.exceptions.ConnectionAlreadyOpen`: if a connection of that name is
+              already open, whichever colour it is
+            :obj:`nornir.core.exceptions.ConnectionNotAsync`: if the registered plugin does not
+              implement ``aopen``
+
+        Returns:
+            An already established connection
+        """
+        conn_name = connection
+        existing_conn = self.connections.get(conn_name)
+        if existing_conn is not None:
+            raise ConnectionAlreadyOpen(conn_name)
+
+        plugin = ConnectionPluginRegister.get_plugin(conn_name)
+        conn_obj = plugin()
+        if not hasattr(conn_obj, "aopen"):
+            raise ConnectionNotAsync(conn_name)
+        async_conn = cast("AsyncConnectionPlugin", conn_obj)
+
+        if default_to_host_attributes:
+            conn_params = self.get_connection_parameters(conn_name)
+            hostname = hostname if hostname is not None else conn_params.hostname
+            username = username if username is not None else conn_params.username
+            password = password if password is not None else conn_params.password
+            port = port if port is not None else conn_params.port
+            platform = platform if platform is not None else conn_params.platform
+            extras = extras if extras is not None else conn_params.extras
+
+        await async_conn.aopen(
+            hostname=hostname,
+            username=username,
+            password=password,
+            port=port,
+            platform=platform,
+            extras=extras,
+            configuration=configuration,
+        )
+        self.connections[conn_name] = async_conn
+        self._connection_loops[conn_name] = weakref.ref(asyncio.get_running_loop())
+        return async_conn
+
+    async def aclose_connection(self, connection: str) -> None:
+        """
+        Close the connection, awaiting ``aclose()`` on an async plugin and calling ``close()``
+        on a sync one, so a mixed cache closes correctly either way.
+
+        Raises:
+            :obj:`nornir.core.exceptions.ConnectionNotOpen`: if no connection of that name is open
+        """
+        conn_name = connection
+        if conn_name not in self.connections:
+            raise ConnectionNotOpen(conn_name)
+
+        conn_obj = self.connections.pop(conn_name)
+        self._connection_loops.pop(conn_name, None)
+        aclose = getattr(conn_obj, "aclose", None)
+        if aclose is not None:
+            await aclose()
+        else:
+            cast("ConnectionPlugin", conn_obj).close()
+
+    async def aclose_connections(self) -> None:
+        # Decouple deleting dictionary elements from iterating over connections dict
+        existing_conns = list(self.connections.keys())
+        for connection in existing_conns:
+            await self.aclose_connection(connection)
 
 
 class Group(Host):
