@@ -305,15 +305,27 @@ defaults-inherited — each run their own connection's implementation.
 - [X] **T044** [P] [—] Add generated API pages for `nornir.core.tasks` and `nornir.core.plugins.tasks`
   (`docs/build_api.sh` conventions).
 - [X] **T045** [P] [—] Add the `CHANGELOG.rst` entry. Additive feature, MINOR release.
-- [ ] **T046** [—] Verify every message required by `data-model.md` §6 names both the offending object and
+- [X] **T046** [—] Verify every message required by `data-model.md` §6 names both the offending object and
   the corrective action (SC-012), and that `TaskOutputValidationError` names the received **type** and never
   the received value.
-- [ ] **T047** [—] Run `make tests` — `ruff`, `mypy`, `nbval`, `pytest`, `docs` — and confirm **no new
+  **Verified**: all five exceptions name the host and a corrective action; `TaskOutputValidationError`
+  renders the received *type* (`'dict'`), never the value.
+- [X] **T047** [—] Run `make tests` — `ruff`, `mypy`, `nbval`, `pytest`, `docs` — and confirm **no new
   entries were added to the `pyproject.toml` suppression lists** (Constitution III) and **no new runtime or
   development dependency appears** (FR-019, SC-010).
-- [ ] **T048** [—] Confirm the additive-only claim by inspection against
+  **Verified**: all five gates pass (ruff clean, mypy clean over 53 files, pytest 261, nbval 142, docs built
+  with 44 warnings — one *fewer* than before). `pyproject.toml` gained only the empty
+  `[project.entry-points."nornir.tasks"]` group: no dependency added, no suppression-list entry added.
+  One `# type: ignore[misc]` exists in `tests/core/test_task_library.py`, on a call that is *deliberately*
+  ill-typed to prove wrong input is rejected — no real fix exists for it, so Constitution III is satisfied.
+- [X] **T048** [—] Confirm the additive-only claim by inspection against
   `contracts/public-api.md` → Compatibility matrix: no existing signature, protocol member, default value,
   or entry-point name changed. Semver verdict MINOR. *Ref: FR-021, SC-011.*
+  **Verified**: `core/task.py`, `plugins/register.py`, `plugins/runners.py`, `plugins/connections.py`,
+  `processor.py` and `plugins/runners/__init__.py` are untouched. No existing `Nornir` method signature
+  changed. One deviation from the original matrix, already recorded there:
+  `SyncTaskOnAsyncRunnerError.__init__` gained a keyword-only `library_task` parameter (additive;
+  positional args and the existing message unchanged). Semver verdict **MINOR** stands.
 
 ---
 

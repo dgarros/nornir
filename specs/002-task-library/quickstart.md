@@ -103,7 +103,7 @@ results = nr.run_task(get_config, GetConfigInput(source="running"), connection="
 
 for host, result in results.items():
     if result.failed:
-        print(f"{host}: {result.result}")           # actionable message
+        print(f"{host}: {result.exception}")        # the actionable message
     else:
         cfg = result[0].result                      # a GetConfigOutput instance
         print(f"{host}: {len(cfg.config)} bytes from {cfg.source}")
@@ -116,6 +116,11 @@ Input goes in as **one constructed model instance**, not loose keyword arguments
 parameters of its own (`name`, `connection`, `on_missing`, ...), and `**kwargs` would make an input field
 called `name` permanently unreachable. It also means `GetConfigInput(source="runnign")` fails on the line
 that wrote the typo, with your model's own error, before Nornir sees it.
+
+Read the message off `result.exception`, not `result.result`. Nornir's existing failure path stores the
+formatted **traceback** in `result.result` for any exception that is not a subtask error — that is
+pre-existing behaviour shared with `nr.run()`, not something the task library changes. The exception object
+is where the actionable message lives.
 
 The `junos` host in this inventory has no registered implementation, so it comes back failed — with a
 message that names its platform and connection **and lists what is registered for `get_config`**:
