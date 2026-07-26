@@ -56,14 +56,24 @@ def get_config_ios(task: Task, params: GetConfigInput) -> GetConfigOutput:
 
 
 @implements(get_config, platform="eos", connection="napalm")
+def get_config_eos(task: Task, params: GetConfigInput) -> GetConfigOutput:
+    conn = task.host.get_connection("napalm", task.nornir.config)
+    return GetConfigOutput(config=conn.get_config()[params.source], source=params.source)
+
+
+@implements(get_config, platform="eos", connection="napalm")
 async def aget_config_eos(task: Task, params: GetConfigInput) -> GetConfigOutput:
     conn = await task.host.aget_connection("napalm", task.nornir.config)
     raw = await conn.get_config()
     return GetConfigOutput(config=raw[params.source], source=params.source)
 ```
 
-The first is sync, the second async. **You never say which** — colour is derived from the function itself
-at registration, so a decorator typo cannot mis-file it.
+The first two are sync, the third async. **You never say which** — colour is derived from the function
+itself at registration, so a decorator typo cannot mis-file it.
+
+Note the coverage this deliberately sets up, because the rest of the walkthrough depends on it: `ios` has a
+**sync implementation only**, `eos` has **both colours**, and `junos` has none. Registering the same
+`(platform, connection)` in two colours is not a conflict — it is how a package ships both.
 
 Register them explicitly, or ship them through the entry point and have installation do it:
 
@@ -72,6 +82,7 @@ from nornir.core.plugins.tasks import TaskPluginRegister
 
 TaskPluginRegister.register_task(get_config)
 TaskPluginRegister.register(get_config_ios)
+TaskPluginRegister.register(get_config_eos)
 TaskPluginRegister.register(aget_config_eos)
 ```
 
@@ -110,13 +121,15 @@ The `junos` host in this inventory has no registered implementation, so it comes
 message that names its platform and connection **and lists what is registered for `get_config`**:
 
 ```text
-NoImplementationRegistered: host 'rtr-junos-1': no implementation of task 'get_config' for
-(platform='junos', connection='napalm') in any colour. Registered for this task:
-(ios, napalm, sync), (eos, napalm, async).
+Host 'rtr-junos-1': no implementation of task 'get_config' is registered for platform 'junos' and
+connection 'napalm', in either colour. Registered for task 'get_config': ('ios', 'napalm', sync),
+('eos', 'napalm', sync), ('eos', 'napalm', async). Install an implementation package that provides
+it, or register your own with @implements('get_config', platform='junos', connection='napalm').
 ```
 
-The `ios` and `eos` hosts still complete. That is the default, `on_missing="skip"` — note that the host is
-*not* skipped: it runs, fails, and appears in `failed_hosts` like any other failed host.
+The `ios` and `eos` hosts still complete — both have a **sync** implementation, which is what this entry
+point requires. That is the default, `on_missing="skip"` — note that the host is *not* skipped: it runs,
+fails, and appears in `failed_hosts` like any other failed host.
 
 ## 4. Run the same contract from an event loop
 
