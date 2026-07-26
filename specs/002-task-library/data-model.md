@@ -66,13 +66,21 @@ Two Protocols, not one with optional members (research D7, mirroring
 `ConnectionPlugin`/`AsyncConnectionPlugin`).
 
 ```python
-class TaskImplementation(Protocol[InputT, OutputT]):
-    def __call__(self, task: Task, params: InputT) -> OutputT:
+# Protocol type parameters must be variance-correct: contravariant where they appear as a
+# parameter, covariant where they appear as a return. Reusing the invariant InputT/OutputT of
+# §1 here is a type error ("invariant type variable used in protocol where contravariant one is
+# expected"), caught by mypy during implementation.
+InputT_contra = TypeVar("InputT_contra", contravariant=True)
+OutputT_co = TypeVar("OutputT_co", covariant=True)
+
+
+class TaskImplementation(Protocol[InputT_contra, OutputT_co]):
+    def __call__(self, task: Task, params: InputT_contra) -> OutputT_co:
         """Run the operation against task.host and return an output_model instance."""
 
 
-class AsyncTaskImplementation(Protocol[InputT, OutputT]):
-    async def __call__(self, task: Task, params: InputT) -> OutputT:
+class AsyncTaskImplementation(Protocol[InputT_contra, OutputT_co]):
+    async def __call__(self, task: Task, params: InputT_contra) -> OutputT_co:
         """Async counterpart. Must not block the event loop."""
 ```
 

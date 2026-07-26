@@ -122,7 +122,9 @@ a `junos` host, assert typed payloads for the first two and an actionable failed
 - [ ] **T015** [US1] Compose the `NoImplementationRegistered` message so it **lists the
   `(platform, connection, colour)` triples registered for that task name**, alongside the host, task,
   platform and connection. This is what answers "what *is* available?" without the introspection API that
-  Out of Scope defers. *Ref: FR-011, critique P2, data-model §6.*
+  Out of Scope defers. Add a `TaskRegister.registered_for(name)` accessor returning those triples —
+  T008's member list omitted it, so this task must supply it rather than reach into `_available`.
+  *Ref: FR-011, critique P2, data-model §6.*
 - [ ] **T016** [US1] Add `_validate_output(definition, value, host)` raising `TaskOutputValidationError`
   when `isinstance` fails. The message names the **expected model and the received type — never the received
   value**, so a validation failure cannot leak device configuration into logs.

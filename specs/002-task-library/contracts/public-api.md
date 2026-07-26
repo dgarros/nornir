@@ -62,12 +62,19 @@ at the caller's construction site, before Nornir is involved at all. Nornir's ow
 ### `TaskImplementation` / `AsyncTaskImplementation` — new protocols
 
 ```python
-class TaskImplementation(Protocol[InputT, OutputT]):
-    def __call__(self, task: Task, params: InputT) -> OutputT: ...
+# Variance-correct type parameters: contravariant in the parameter position, covariant in the
+# return. The invariant InputT / OutputT declared in §1 cannot be reused here — mypy rejects an
+# invariant type variable in a protocol that needs a contravariant one.
+InputT_contra = TypeVar("InputT_contra", contravariant=True)
+OutputT_co = TypeVar("OutputT_co", covariant=True)
 
 
-class AsyncTaskImplementation(Protocol[InputT, OutputT]):
-    async def __call__(self, task: Task, params: InputT) -> OutputT: ...
+class TaskImplementation(Protocol[InputT_contra, OutputT_co]):
+    def __call__(self, task: Task, params: InputT_contra) -> OutputT_co: ...
+
+
+class AsyncTaskImplementation(Protocol[InputT_contra, OutputT_co]):
+    async def __call__(self, task: Task, params: InputT_contra) -> OutputT_co: ...
 ```
 
 Sibling protocols, not one protocol with both members — `typing.Protocol` has no optional members, so a
