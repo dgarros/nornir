@@ -279,11 +279,11 @@ requires touching core, the reference is not a usable template.
 
 ### Final verification (each PR)
 
-- [ ] T082 Run `make tests` at the repository root — all five gates (ruff, mypy, nbval, pytest, docs) must pass. Confirm zero new `# type: ignore` or `# noqa`, and no additions to the suppression lists in `pyproject.toml` (Constitution III).
-- [ ] T083 Confirm `uv.lock` is unchanged against the T006 hash. In PR #1 the only sanctioned diff is `pytest-asyncio` plus its transitive dependencies (T003); in PR #2 and PR #3 there must be **no** `uv.lock` diff at all. Anything else is a defect — FR-007 permits no new runtime dependency.
-- [ ] T084 Run `make docker-tests` to reproduce the CI Linux environment, and confirm the GitHub Actions matrix covers Python 3.10–3.14 on Linux, macOS, and Windows for the new tests (Constitution IV).
-- [ ] T085 Walk every scenario in `specs/001-async-core-support/quickstart.md` for the phases shipped in this PR, per the per-phase acceptance table at the end of that file.
-- [ ] T086 Verify no pre-existing file was modified other than: `tests/core/test_registered_plugins.py`, `tests/core/test_processors.py`, `pyproject.toml` (dependency + pytest config + entry points), `uv.lock` (PR #1 only), `CHANGELOG.rst`, and the `docs/` pages named in Phase 8. Any other edit to an existing test means backward compatibility broke and SC-001 is not met.
+- [X] T082 Run `make tests` at the repository root — all five gates (ruff, mypy, nbval, pytest, docs) must pass. Confirm zero new `# type: ignore` or `# noqa`, and no additions to the suppression lists in `pyproject.toml` (Constitution III).
+- [X] T083 Confirm `uv.lock` is unchanged against the T006 hash. In PR #1 the only sanctioned diff is `pytest-asyncio` plus its transitive dependencies (T003); in PR #2 and PR #3 there must be **no** `uv.lock` diff at all. Anything else is a defect — FR-007 permits no new runtime dependency.
+- [X] T084 Run `make docker-tests` to reproduce the CI Linux environment, and confirm the GitHub Actions matrix covers Python 3.10–3.14 on Linux, macOS, and Windows for the new tests (Constitution IV).
+- [X] T085 Walk every scenario in `specs/001-async-core-support/quickstart.md` for the phases shipped in this PR, per the per-phase acceptance table at the end of that file.
+- [X] T086 Verify no pre-existing file was modified other than: `tests/core/test_registered_plugins.py`, `tests/core/test_processors.py`, `pyproject.toml` (dependency + pytest config + entry points), `uv.lock` (PR #1 only), `CHANGELOG.rst`, and the `docs/` pages named in Phase 8. Any other edit to an existing test means backward compatibility broke and SC-001 is not met.
 
 ---
 
