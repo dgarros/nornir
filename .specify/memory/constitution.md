@@ -1,6 +1,44 @@
 <!--
-Sync Impact Report
-==================
+Sync Impact Report — v1.1.0 (current)
+=====================================
+Version change: 1.0.0 → 1.1.0
+Bump rationale: MINOR. The dependency policy in "Quality Gates and Tooling" is materially relaxed:
+the absolute requirement that dependency updates land in their own dedicated pull request is replaced
+by a maintainer-approval gate. Not MAJOR because no numbered principle is removed or redefined, and
+the change is backward-compatible — nothing that was compliant under 1.0.0 becomes non-compliant.
+Not PATCH because the obligation genuinely changes rather than being reworded.
+
+Modified sections:
+  Quality Gates and Tooling → dependency policy, bullets 3 and 4
+
+  Was: "Dependency updates MUST land in their own dedicated pull request. A feature or fix PR MUST
+        NOT change dependency versions or uv.lock beyond what its own code strictly requires."
+  Now: maintainer approval recorded in the PR is the gate; no dedicated issue or dependency-only PR
+        is required; a feature PR may carry the dependency change its own code needs, limited to
+        what that code requires and called out for review. Bulk pre-release refreshes SHOULD still
+        land separately, preserving the one part of the old rule that has independent value —
+        keeping lockfile churn out of behavioural diffs.
+
+Rationale for the amendment: the old rule forced process overhead into the middle of development.
+A feature that legitimately needs a new dependency had to stop, open a separate PR, and wait for it
+to merge before its own tests could run. The thing actually worth gating on is maintainer judgement
+about whether the dependency belongs at all — not the mechanics of which PR carries it.
+
+Templates and dependent artifacts propagated:
+  ✅ CONTRIBUTING.rst — "Updating dependencies" step 1 rewritten to match; it was the origin of the
+     old rule, and the Governance section requires it be corrected where it conflicts.
+  ✅ .specify/templates/plan-template.md — no dependency-policy gate to update (Constitution Check
+     is a generic slot filled at plan time).
+  ✅ .specify/templates/spec-template.md, tasks-template.md, checklist-template.md — verified: no
+     dependency-policy references.
+  ✅ specs/001-async-core-support/ — plan.md Complexity Tracking and research.md D9 updated; the
+     in-PR pytest-asyncio addition is no longer a deviation under 1.1.0.
+
+Deferred TODOs: none.
+
+-----------------------------------------------------------------------------------------------
+Sync Impact Report — v1.0.0 (historical)
+=====================================
 Version change: (unversioned template) → 1.0.0
 Bump rationale: Initial ratification. The file was still the shipped Spec Kit template with
 all placeholder tokens unfilled; this is the first concrete adoption, so MAJOR = 1.
@@ -147,9 +185,14 @@ Dependency policy:
   exact version when it does not.
 - Development dependencies are unpinned (`*`), except `ruff`, which is pinned exactly so that
   formatting and lint results are reproducible across contributors and CI.
-- Dependency updates MUST land in their own dedicated pull request. A feature or fix PR MUST NOT
-  change dependency versions or `uv.lock` beyond what its own code strictly requires.
-- Dependencies are refreshed deliberately ahead of a release rather than opportunistically.
+- Adding, removing, or changing a dependency requires **maintainer approval**, recorded in the pull
+  request that makes the change. Approval is the gate — a dedicated issue or a separate
+  dependency-only pull request is NOT required, and development MUST NOT be blocked waiting for one.
+  A feature or fix PR MAY carry the dependency change its own code needs, provided the change is
+  limited to what that code actually requires and is called out explicitly for review.
+- Dependencies are refreshed deliberately ahead of a release rather than opportunistically. A bulk
+  refresh unrelated to any feature SHOULD still land on its own, so that a lockfile churn diff is
+  never mixed into a behavioural change.
 
 These pinning rules may be broken for a compelling, stated reason — but the reason MUST be recorded
 in the pull request.
@@ -192,4 +235,4 @@ principles above. Any deliberate deviation MUST be recorded in the pull request 
 justification and, when it affects design, in the Complexity Tracking table of the feature's
 `plan.md`.
 
-**Version**: 1.0.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-25
+**Version**: 1.1.0 | **Ratified**: 2026-07-25 | **Last Amended**: 2026-07-26

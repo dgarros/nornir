@@ -310,9 +310,14 @@ accepting the PRD grants that approval.
 > bottom of this section, because it records a real trade-off rather than a mistake.
 
 **Decision**: add `pytest-asyncio` as a development dependency and use `asyncio_mode = "strict"`, so
-every async test carries an explicit `@pytest.mark.asyncio`. The dependency lands **inside PR #1**, under
-the constitution's "beyond what its own code strictly requires" carve-out, rather than in a dedicated
-dependency PR.
+every async test carries an explicit `@pytest.mark.asyncio`. The dependency lands **inside PR #1**.
+
+**Governance status**: settled, not a carve-out. Constitution **v1.1.0** (2026-07-26) amended the
+dependency policy so that **maintainer approval recorded in the PR** is the gate, and a dedicated issue
+or dependency-only PR is explicitly not required — development must not block waiting for one. The
+earlier revision of this section reasoned its way around a stricter v1.0.0 rule; that reasoning is now
+moot. What still holds: the `uv.lock` diff must contain only `pytest-asyncio` and its transitive
+dependencies, and the approval must be recorded in PR #1.
 
 **Rationale**: `pytest-asyncio` is the idiomatic way to test async Python, and it removes the
 `asyncio.run(...)`-wrapper boilerplate from every async test in the suite. `strict` mode over `auto`
@@ -369,10 +374,12 @@ with host count. Cheap and stable — no per-host thread is the actual claim.
 
 ### Superseded reasoning (kept for the record)
 
-The original decision avoided `pytest-asyncio` on the grounds that the constitution requires dependency
-updates to land in their own dedicated pull request, making the dependency an avoidable coupling, and that
-every test the feature needs is expressible with `asyncio.run()` — keeping `uv.lock` untouched and the
-dependency count at zero.
+The original decision avoided `pytest-asyncio` on the grounds that the constitution *then* required
+dependency updates to land in their own dedicated pull request, making the dependency an avoidable
+coupling, and that every test the feature needs is expressible with `asyncio.run()` — keeping `uv.lock`
+untouched and the dependency count at zero. **Half of that premise no longer exists**: constitution
+v1.1.0 removed the dedicated-PR requirement. Only the second half — that `asyncio.run()` was sufficient —
+remains as a trade-off.
 
 Both halves were true. The maintainer's call weighs the ergonomics of the idiomatic tool above the cost of
 one dev dependency, and reads the constitution's "beyond what its own code strictly requires" clause as

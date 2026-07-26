@@ -52,7 +52,7 @@ PRD defines them; only the order in which they ship changes.
 
 - Q: Should async tests use `pytest-asyncio`, or plain `asyncio.run()` in sync test functions? → A: Use `pytest-asyncio`. This reverses the earlier planning decision (research.md D9) that avoided the dependency.
 - Q: Which `pytest-asyncio` mode? → A: `strict` — every async test carries an explicit `@pytest.mark.asyncio`.
-- Q: Does the new dev dependency land in its own PR, per the constitution's "Dependency updates MUST land in their own dedicated pull request", or inside PR #1 under the "what its own code strictly requires" carve-out? → A: Inside PR #1.
+- Q: Does the new dev dependency land in its own PR, per the constitution's "Dependency updates MUST land in their own dedicated pull request", or inside PR #1 under the "what its own code strictly requires" carve-out? → A: Inside PR #1. **Note (2026-07-26)**: the rule this question was weighing has since been amended. Constitution v1.1.0 makes maintainer approval recorded in the PR the gate and explicitly does not require a dedicated issue or dependency-only PR, so this answer is now simply the sanctioned path rather than a chosen reading.
 
 **Consequence that follows, not a separate choice**: the loop-boundary tests must stay **synchronous**
 `def test_*` functions. A `pytest-asyncio`-managed test always runs inside a live event loop, so it

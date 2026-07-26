@@ -136,6 +136,8 @@ Clarifications; research.md D9 revised.
   driver is a different category, and the spec's Assumptions now distinguish the two explicitly.
 - No functional requirement, success criterion, user story, phase definition, or scope boundary changed.
 
-The only PRD-adjacent nuance is that the constitution's Quality Gates section prefers dependency updates
-in a dedicated PR. That is a **constitution** question, not a PRD one; the maintainer chose the in-PR
-reading and it is recorded in plan.md → Complexity Tracking for review.
+The only PRD-adjacent nuance was that the constitution's Quality Gates section required dependency updates
+to land in a dedicated PR — a **constitution** question, not a PRD one. That is now moot: constitution
+**v1.1.0** (2026-07-26) amended the policy so maintainer approval recorded in the PR is the gate and no
+dedicated issue or dependency-only PR is required. The in-PR addition is the sanctioned path, and the
+corresponding row in plan.md → Complexity Tracking is retained for traceability only.
