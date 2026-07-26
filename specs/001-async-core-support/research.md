@@ -329,14 +329,17 @@ explicit marker mirrors this feature's own explicit-task-colour principle.
 
 - Unpinned (`*`) in the `dev` dependency group — the constitution makes development dependencies unpinned
   except `ruff`.
-- `asyncio_mode = "strict"` requires a `[tool.pytest.ini_options]` table in `pyproject.toml`, which **does
-  not currently exist**.
-- **Gotcha**: the existing `[tool.pytest]` table (`pyproject.toml:307`) is **dead configuration** —
-  pytest reads `[tool.pytest.ini_options]`, so its `filterwarnings` entry ignoring
-  `ConflictingConfigurationWarning` has never actually applied. Creating the live table must not blindly
-  absorb that stale entry: doing so would start suppressing a warning the suite currently surfaces, which
-  is a behavioural change to test output smuggled in under a dependency addition. Move it deliberately or
-  leave it where it is, but decide rather than inherit.
+- `asyncio_mode = "strict"` goes into the existing `[tool.pytest]` table (`pyproject.toml:308`).
+- **Gotcha, corrected 2026-07-26 during T004**: the dead-configuration claim below was wrong and cost a
+  failed test run. pytest **9.0.3** (what `uv.lock` resolves) reads `[tool.pytest]` as native TOML and
+  reports `configfile: pyproject.toml`; the `filterwarnings` entry is **live**. Worse, pytest 9 refuses
+  to start when both tables are present: `ERROR: Cannot use both [tool.pytest] (native TOML types) and
+  [tool.pytest.ini_options] (string-based INI format) simultaneously.` So there is no live-vs-stale
+  decision to make: add `asyncio_mode` to `[tool.pytest]`, do **not** create
+  `[tool.pytest.ini_options]`, and leave `filterwarnings` untouched. Test output is unchanged
+  (`118 passed, 6 warnings` before and after, warnings byte-identical).
+  *Superseded reading*: `[tool.pytest]` is dead configuration because pytest only reads
+  `[tool.pytest.ini_options]` — true of pytest ≤8, not of the version this repo runs.
 
 **Consequence — the suite deliberately mixes both styles.** This is forced, not stylistic:
 

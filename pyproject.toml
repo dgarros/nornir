@@ -33,6 +33,7 @@ dev = [
     "decorator",
     "nbval>=0.10.0,<0.11",
     "pytest",
+    "pytest-asyncio",
     "pytest-cov",
     "requests-mock",
     "mypy>=1.5.1,<2",
@@ -309,6 +310,9 @@ max-returns = 11
 filterwarnings = [
     "ignore::nornir.core.exceptions.ConflictingConfigurationWarning",
 ]
+# pytest >=9 reads this native-TOML table, and refuses to run if
+# [tool.pytest.ini_options] also exists, so asyncio_mode lives here.
+asyncio_mode = "strict"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.12.0"]

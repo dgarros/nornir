@@ -374,11 +374,14 @@ Decisions taken here that the source PRD left open, and defaults chosen where it
 - The existing pluggable runner seam (`RunnerPlugin`), which already owns all concurrency.
 - The existing `nornir.plugins.runners` and `nornir.plugins.connections` entry points.
 - **`pytest-asyncio`** — a new development dependency (Clarifications, 2026-07-25), unpinned in the `dev`
-  group, configured with `asyncio_mode = "strict"`. This requires creating a
-  `[tool.pytest.ini_options]` table in `pyproject.toml`, which does not currently exist. **Note**: the
-  existing `[tool.pytest]` table is dead configuration — pytest reads `[tool.pytest.ini_options]`, so its
-  `filterwarnings` entry has never applied. Creating the live table must not silently adopt that stale
-  entry along with it.
+  group, configured with `asyncio_mode = "strict"`. **Corrected 2026-07-26 during T004**: the earlier
+  claim that the existing `[tool.pytest]` table is dead configuration is **false** for the pytest this
+  repo pins. pytest 9 reads `[tool.pytest]` as native TOML, reports `configfile: pyproject.toml`, and
+  **errors out** if `[tool.pytest.ini_options]` is also present ("Cannot use both … simultaneously").
+  `asyncio_mode = "strict"` therefore goes into the existing `[tool.pytest]` table; no
+  `[tool.pytest.ini_options]` table is created, and the `filterwarnings` entry is left exactly as it is —
+  it is live, not stale, so there is nothing to move and nothing to suppress that was not already
+  suppressed.
 - `docs/adr/0001-async-support.md` for the full design and the rejected alternatives (a parallel
   `AsyncNornir` class, an async-first facade, `unasync` codegen). **Note**: this ADR is referenced
   by the PRD but is not yet present in the repository.

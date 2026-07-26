@@ -46,12 +46,22 @@ Pre-existing files that legitimately need updating:
   `async` and `async_echo`.
 - `tests/core/test_processors.py` — gains the hook-ordering assertion that pins the `Task._start_*`
   refactor.
-- `pyproject.toml` — the `pytest-asyncio` dev dependency and the new `[tool.pytest.ini_options]` table.
+- `pyproject.toml` — the `pytest-asyncio` dev dependency and `asyncio_mode` in the existing
+  `[tool.pytest]` table.
 - Any test asserting the exact set of `nornir.core.exceptions` members, if one exists.
 
 Adding `pytest-asyncio` must not change the outcome of a single existing test. If the existing suite's
-results shift, suspect the new `[tool.pytest.ini_options]` table — see the dead-config gotcha in the
-Prerequisites.
+results shift, suspect the pytest configuration table — see the corrected note in the Prerequisites.
+
+**Verified baseline (T002/T005, 2026-07-26, Linux, CPython 3.12, pytest 9.0.3)**: `make tests` green on
+all five gates — ruff "All checks passed!", mypy "Success: no issues found in 44 source files", nbval
+`117 passed`, pytest `118 passed, 6 warnings`, docs "build succeeded, 41 warnings". After adding
+`pytest-asyncio` and `asyncio_mode`, `make pytest` is byte-identical on counts and warnings:
+`118 passed, 6 warnings`.
+
+**Dependency tripwire (T006)**: `uv.lock` sha256 after the `pytest-asyncio` addition is
+`13c82cc922d1a70d089540b968bd9eac5db47bf896f59dbb57d9826773ba7111`. PR #2 and PR #3 must show no
+`uv.lock` diff at all; any further change to this file in this feature is a defect (FR-007).
 
 ---
 
